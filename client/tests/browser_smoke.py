@@ -67,6 +67,10 @@ def run(browser, url):
     assert page.request.get(url+"licenses/index.html").ok
     provenance=page.request.get(url+"licenses/build-source.json")
     assert provenance.ok and provenance.json()["webgazer"]["version"]=="3.5.3"
+    assert provenance.json()["license"]=="GPL-3.0-or-later"
+    if os.environ.get("GITHUB_ACTIONS")=="true":
+        assert page.request.head(url+"licenses/srw-source.tar.gz").ok
+        assert page.request.head(url+"vendor/webgazer/webgazer-3.5.3.tgz").ok
     assert page.request.get(url+"licenses/GPL-3.0.txt").ok
     expect(page.locator("#webgazerVideoFeed")).to_have_count(0)
     # Native keyboard fallback and explicit confirmation/cancel.

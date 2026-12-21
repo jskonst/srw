@@ -22,12 +22,13 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: test -s dist/vendor/webgazer/webgazer.js && test -s dist/vendor/webgazer/mediapipe/face_mesh/face_mesh_solution_wasm_bin.wasm && test -s dist/licenses/GPL-3.0.txt
-      - name: Bundle exact source archives for Pages
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+      - name: Bundle and verify exact source archives (also on PRs)
         run: |
-          git -C .. archive --format=tar.gz --prefix=srw/ --output="$PWD/dist/licenses/srw-source.tar.gz" "$GITHUB_SHA" client README.md .github Dockerfile docker-compose.yml .dockerignore
+          git -C .. archive --format=tar.gz --prefix=srw/ --output="$PWD/dist/licenses/srw-source.tar.gz" "$GITHUB_SHA" client README.md LICENSE .github Dockerfile docker-compose.yml .dockerignore
           npm pack https://registry.npmjs.org/webgazer/-/webgazer-3.5.3.tgz --offline --ignore-scripts --pack-destination dist/vendor/webgazer
           node scripts/verify-pages-sources.mjs
+          tar -xOf dist/licenses/srw-source.tar.gz srw/LICENSE | cmp - ../LICENSE
+          cmp ../LICENSE dist/licenses/GPL-3.0.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

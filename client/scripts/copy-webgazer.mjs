@@ -18,14 +18,17 @@ cpSync(resolve(pkg, 'LICENSE.md'), resolve(target, 'source/LICENSE.md'));
 cpSync(resolve(pkg, 'dist/webgazer.js.map'), resolve(target, 'webgazer.js.map'));
 
 // Build provenance: only a strictly validated public commit id is emitted.
-const sha = process.env.GITHUB_REPOSITORY === 'jskonst/srw' && /^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? '') ? process.env.GITHUB_SHA : null;
+const slug = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(process.env.GITHUB_REPOSITORY ?? '') ? process.env.GITHUB_REPOSITORY : 'jskonst/srw';
+const repo = 'https://github.com/'+slug;
+const sha = /^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? '') ? process.env.GITHUB_SHA : null;
 const lock=JSON.parse(readFileSync(resolve(client,'package-lock.json'),'utf8'));
 const webgazer=lock.packages['node_modules/webgazer'];
 mkdirSync(resolve(client,'public/licenses'), {recursive:true});
 writeFileSync(resolve(client,'public/licenses/build-source.json'),JSON.stringify({
-  repository:'https://github.com/jskonst/srw',
+  repository:repo,
+  license:lock.packages[''].license,
   commit:sha,
-  source:sha ? 'https://github.com/jskonst/srw/tree/'+sha : 'https://github.com/jskonst/srw',
-  sourceArchive:sha ? 'https://github.com/jskonst/srw/archive/'+sha+'.tar.gz' : null,
+  source:sha ? repo+'/tree/'+sha : repo,
+  sourceArchive:sha ? repo+'/archive/'+sha+'.tar.gz' : null,
   webgazer:{version:webgazer.version,package:webgazer.resolved,integrity:webgazer.integrity,upstream:'https://github.com/brownhci/WebGazer'}
 },null,2)+'\n');
