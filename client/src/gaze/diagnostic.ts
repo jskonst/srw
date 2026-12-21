@@ -21,6 +21,8 @@ export function signalText(signal:Signal):string{
  switch(signal){
   case 'estimate': return 'Координата найдена';
   case 'no-face': return 'Лицо не найдено. Поместите лицо в кадр.';
+  case 'eye-setup': return 'Настройте открытие глаз: смотрите естественно на экран.';
+  case 'eyes-unknown': return 'Не удалось измерить оба глаза. Проверьте освещение, расстояние и положение лица.';
   case 'eyes-closed': return 'Глаза закрыты или не видны.';
   case 'no-estimate': return 'Нет координаты: лицо/глаза не найдены или модель ещё обучается.';
   case 'stale': return 'Нет свежих измерений. Проверьте освещение, расположение и скорость камеры.';

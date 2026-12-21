@@ -1,6 +1,7 @@
+import type {EyeDebug} from '../gaze/eyeOpening';
 import type { Point } from '../gaze/dwell';
 export type EngineId='webgazer'|'webeyetrack';
-export type Signal='estimate'|'no-estimate'|'no-face'|'eyes-closed'|'stale'|'processing-error'|'out-of-screen'|'waiting';
+export type Signal='estimate'|'no-estimate'|'no-face'|'eyes-closed'|'eyes-unknown'|'eye-setup'|'stale'|'processing-error'|'out-of-screen'|'waiting';
 export type EnginePhase='idle'|'script'|'worker'|'wasm'|'cnn'|'warmup'|'camera-permission'|'camera-and-model'|'video'|'ready'|'tracking'|'stopped';
 export type ErrorCode='permission-denied'|'camera-not-found'|'camera-busy'|'unsupported'|'model-load'|'asset-fetch'|'graphics-context'|'wasm-runtime'|'timeout'|'video-play'|'worker'|'frame'|'stream-ended'|'unknown';
 export class EngineError extends Error {
@@ -22,10 +23,12 @@ export const phaseText:Record<EnginePhase,string>={
  'camera-and-model':'Доступ к камере и загрузка модели WebGazer',video:'Запуск видеопотока',ready:'Камера и модель готовы',
  tracking:'Обработка кадров',stopped:'Камера выключена'
 };
+export type FrameTiming={detectorMs:number;preprocessMs:number;cnnMs:number;totalMs:number};
 export interface GazeSession {
   readonly rawTraining?:boolean;
   readonly calibrationRecordLimit?:number;
-  start(onSample:(point:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>;
+  start(onSample:(point:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>;
+  beginEyeSetup?():void;
   record(point:Point):boolean|void;
   clear():Promise<void>;
   stop():void;

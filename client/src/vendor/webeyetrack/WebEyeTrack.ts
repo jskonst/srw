@@ -15,10 +15,10 @@ import {
   estimateFaceWidth, 
   getHeadVector, 
   obtainEyePatch, 
-  computeEAR,
   computeAffineMatrixML,
   applyAffineMatrix
 } from "./utils/mathUtils";
+import { EyeOpeningGate, eyeRatio } from "../../gaze/eyeOpening";
 import { KalmanFilter2D } from "./utils/filter";
 
 // Reference
@@ -34,9 +34,12 @@ export default class WebEyeTrack {
   private perspectiveMatrixSet: boolean = false;
   private perspectiveMatrix: Matrix = new Matrix(4, 4);
   private intrinsicsMatrixSet: boolean = false;
+  private frameSize="";
   private intrinsicsMatrix: Matrix = new Matrix(3, 3);
   private previousFaceZ = 60;
   private kalmanFilter: KalmanFilter2D;
+  private openingGate = new EyeOpeningGate();
+  beginEyeSetup(){this.openingGate.begin();this.kalmanFilter=new KalmanFilter2D();}
 
   // Public variables
   public loaded: boolean = false;
@@ -89,6 +92,7 @@ export default class WebEyeTrack {
     const width = frame.width;
     const height = frame.height;
 
+    if(this.frameSize!==width+"x"+height){this.frameSize=width+"x"+height;this.perspectiveMatrixSet=false;this.intrinsicsMatrixSet=false;this.faceWidthComputed=false;}
     // If perspective matrix is not set, initialize it
     if (!this.perspectiveMatrixSet) {
       const aspectRatio = width / height;
@@ -99,6 +103,7 @@ export default class WebEyeTrack {
     // If intrinsics matrix is not set, initialize it
     if (!this.intrinsicsMatrixSet) {
       this.intrinsicsMatrix = createIntrinsicsMatrix(width, height);
+      this.intrinsicsMatrixSet = true;
     }
 
     // Convert the normalized landmarks to non-normalized coordinates
@@ -141,12 +146,19 @@ export default class WebEyeTrack {
 
   async step(frame: ImageData, timestamp: number): Promise<GazeResult> {
     const tic1 = performance.now();
-    let result = await this.faceLandmarkerClient.processFrame(frame) as FaceLandmarkerResult | null;
+    let result = await this.faceLandmarkerClient.processFrame(frame,timestamp) as FaceLandmarkerResult | null;
     const tic2 = performance.now();
     // result = null; // For testing purposes, we can set result to null to simulate no face detected
-    if (!result || !result.faceLandmarks || result.faceLandmarks.length === 0) {
+    const landmarks=result?.faceLandmarks?.[0]??[];
+    const categories=result?.faceBlendshapes?.[0]?.categories??[];
+    const blink=(name)=>categories.find(c=>c.categoryName===name)?.score??null;
+    const wasReady=this.openingGate.ready;
+    const eyeDebug=this.openingGate.update({left:eyeRatio(landmarks,"left",frame.width,frame.height),right:eyeRatio(landmarks,"right",frame.width,frame.height),leftBlink:blink("eyeBlinkLeft"),rightBlink:blink("eyeBlinkRight")},timestamp);
+    if (!landmarks.length || eyeDebug.status!=="open" || !wasReady) {
+      this.kalmanFilter=new KalmanFilter2D();
       return {
-        facialLandmarks: [],
+        facialLandmarks: landmarks,
+        eyeDebug,
         faceRt: {rows: 0, columns: 0, data: []}, // Placeholder for face transformation matrix
         faceBlendshapes: [],
         eyePatch: new ImageData(1, 1), // Placeholder for eye patch
@@ -160,7 +172,7 @@ export default class WebEyeTrack {
           prepareInput: 0,
           blazeGaze: 0,
           kalmanFilter: 0,
-          total: 0
+          total: performance.now()-tic1
         },
         timestamp: timestamp // Include the timestamp
       };
@@ -170,37 +182,7 @@ export default class WebEyeTrack {
     const [eyePatch, headVector, faceOrigin3D] = this.prepareInput(frame, result);
     const tic3 = performance.now();
 
-    // Compute the EAR ratio to determine if the eyes are open or closed
-    let gaze_state: 'open' | 'closed' = 'open';
-    const leftEAR = computeEAR(result.faceLandmarks[0], 'left');
-    const rightEAR = computeEAR(result.faceLandmarks[0], 'right');
-    if ( leftEAR < 0.2 || rightEAR < 0.2) {
-      gaze_state = 'closed';
-    }
-    // gaze_state = 'closed';
-
-    // If 'closed' return (0, 0) 
-    if (gaze_state === 'closed') {
-      return {
-        facialLandmarks: result.faceLandmarks[0],
-        faceRt: result.facialTransformationMatrixes[0],
-        faceBlendshapes: result.faceBlendshapes,
-        eyePatch: eyePatch,
-        headVector: headVector,
-        faceOrigin3D: faceOrigin3D,
-        metric_transform: {rows: 3, columns: 3, data: [1, 0, 0, 1, 0, 0, 1, 0, 0]}, // Placeholder, should be computed
-        gazeState: gaze_state,
-        normPog: [0, 0],
-        durations: {
-          faceLandmarker: tic2 - tic1,
-          prepareInput: tic3 - tic2,
-          blazeGaze: 0, // No BlazeGaze inference if eyes are closed
-          kalmanFilter: 0, // No Kalman filter step if eyes are closed
-          total: tic3 - tic1
-        },
-        timestamp: timestamp // Include the timestamp
-      };
-    }
+    const gaze_state = "open";
 
     const [predNormPog, tic4] = tf.tidy(() => {
 
@@ -243,6 +225,7 @@ export default class WebEyeTrack {
     // Return GazeResult
     let gaze_result: GazeResult = {
       facialLandmarks: result.faceLandmarks[0],
+      eyeDebug,
       faceRt: result.facialTransformationMatrixes[0],
       faceBlendshapes: result.faceBlendshapes,
       eyePatch: eyePatch,
