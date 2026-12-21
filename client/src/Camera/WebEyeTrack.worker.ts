@@ -1,7 +1,8 @@
 import * as tf from '@tensorflow/tfjs';
+import {setWasmPaths,setThreadsCount,getThreadsCount} from '@tensorflow/tfjs-backend-wasm';
 import {eyeDebugRounded} from '../gaze/eyeOpening';
 import WebEyeTrack from '../vendor/webeyetrack/WebEyeTrack';
-type Request={type:'eye-setup'}|{type:'init';assetBase:string}|{type:'frame';id:number;frame:ImageData;timestamp:number};
+type Request={type:'eye-setup'}|{type:'init';assetBase:string;forceCpu?:boolean}|{type:'frame';id:number;frame:ImageData;timestamp:number};
 let tracker:WebEyeTrack|null=null;
 let busy=false;
 let setupPending=false;
@@ -20,10 +21,31 @@ self.onmessage=async({data}:MessageEvent<Request>)=>{
    const base=new URL(data.assetBase);
    if(base.origin!==self.location.origin)throw new Error('Модели должны находиться на том же origin');
    if(typeof OffscreenCanvas==='undefined')throw new Error('OffscreenCanvas unavailable');
-   await tf.setBackend('cpu');await tf.ready();
+   phase='backend';self.postMessage({type:'phase',phase});
+   let fallback:'wasm-init'|'wasm-warmup'|null=data.forceCpu?'wasm-init':null;
+   if(data.forceCpu){
+    // Fresh worker: never wait on a failed or hung Emscripten backend.
+    await tf.setBackend('cpu');await tf.ready();
+   }else{
+    // GitHub Pages does not supply cross-origin isolation; single-thread
+    // WASM SIMD is fast without SharedArrayBuffer or a second worker.
+    setWasmPaths(new URL('tfjs-wasm/',base.href).href,true);
+    setThreadsCount(1);
+    tf.env().set('WASM_HAS_MULTITHREAD_SUPPORT',false);
+    // Emscripten can emit an unhandled worker error for a missing asset.
+    // First fetch/validate the exact selected local binary; browser cache
+    // normally satisfies the subsequent backend fetch.
+    const simd=await tf.env().getAsync('WASM_HAS_SIMD_SUPPORT');
+    const binary=new URL('tfjs-wasm/'+(simd?'tfjs-backend-wasm-simd.wasm':'tfjs-backend-wasm.wasm'),base.href);
+    const response=await fetch(binary,{signal:AbortSignal.timeout(10000)});
+    if(!response.ok||!WebAssembly.validate(await response.arrayBuffer()))throw new Error('WASM asset unavailable');
+    if(!await tf.setBackend('wasm'))throw new Error('WASM init unavailable');
+    await tf.ready();
+   }
    tracker=new WebEyeTrack(base.href);
-   await tracker.initialize(value=>{phase=value;self.postMessage({type:'phase',phase:value});});
-   self.postMessage({type:'ready'});
+   const initialized=await tracker.initialize(value=>{phase=value;self.postMessage({type:'phase',phase:value});});
+   if(initialized.fallback)fallback='wasm-warmup';
+   self.postMessage({type:'ready',provider:{backend:tf.getBackend()==='wasm'?'wasm':'cpu',simd:tf.getBackend()==='wasm'&&tf.env().getBool('WASM_HAS_SIMD_SUPPORT'),threads:tf.getBackend()==='wasm'?getThreadsCount():1,warmupMs:initialized.warmupMs,fallback}});
   }catch(e){
    // Do not export exception strings, URLs or stacks.
    self.postMessage({type:'error',phase,code:classifyFailure(e,true)});
@@ -38,8 +60,8 @@ self.onmessage=async({data}:MessageEvent<Request>)=>{
    const point=result.gazeState==='open'&&result.facialLandmarks.length>0&&p.length===2&&p.every(Number.isFinite)?{x:p[0],y:p[1]}:null;
    // Only coordinates, coarse eye opening scalars and timings leave the worker. Frames and eye crops
    // remain ephemeral; do not log, serialize, persist or return landmarks.
-   const signal=point?'estimate':result.facialLandmarks.length===0?'no-face':result.eyeDebug.status==='waiting'||result.eyeDebug.status==='collecting'||result.eyeDebug.status==='open'?'eye-setup':result.eyeDebug.status==='unknown'?'eyes-unknown':result.gazeState==='closed'?'eyes-closed':'no-estimate';
-   self.postMessage({type:'point',id:data.id,point,signal,eyes:eyeDebugRounded(result.eyeDebug),timing:{detectorMs:Math.round(result.durations.faceLandmarker),preprocessMs:Math.round(result.durations.prepareInput),cnnMs:Math.round(result.durations.blazeGaze),totalMs:Math.round(result.durations.total)}});
+   const signal=point?'estimate':result.facialLandmarks.length===0?'no-face':result.eyeDebug.status==='waiting'||result.eyeDebug.status==='collecting'||result.eyeDebug.status==='open'&&result.gazeState==='closed'?'eye-setup':result.eyeDebug.status==='unknown'?'eyes-unknown':result.gazeState==='closed'?'eyes-closed':'no-estimate';
+   self.postMessage({type:'point',id:data.id,point,signal,eyes:eyeDebugRounded(result.eyeDebug),timing:{backend:tf.getBackend()==='wasm'?'wasm':'cpu',detectorMs:Math.round(result.durations.faceLandmarker),preprocessMs:Math.round(result.durations.prepareInput),cnnMs:Math.round(result.durations.blazeGaze),totalMs:Math.round(result.durations.total)}});
   }catch(e){
    const code=classifyFailure(e);
    consecutiveErrors++;

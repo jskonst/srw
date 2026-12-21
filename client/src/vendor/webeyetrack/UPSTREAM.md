@@ -11,3 +11,9 @@ and CNN inference; reset Kalman after missing data. VIDEO mode uses monotonic
 frame timestamps and a real blank-frame detector preflight. No landmark geometry,
 eye crops or images leave the worker. Only rounded scalar opening diagnostics
 may be exported after the user's explicit recording action. The 9+4 gate remains.
+
+CNN now uses pinned TF.js WASM (single thread, SIMD if available) and a fresh
+CPU worker if startup fails. Synthetic model warmup and numeric CPU/WASM
+comparison are covered by the benchmark; no human gaze accuracy claim.
+Exact package integrity, WASM asset SHA-256, native dependency notices and
+upstream source links are included with the build.

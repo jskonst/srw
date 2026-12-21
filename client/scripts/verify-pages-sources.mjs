@@ -32,3 +32,11 @@ for(const name of ['vision_wasm_internal.js','vision_wasm_internal.wasm','vision
  if(!statSync(resolve(dist,'vendor/webeyetrack/wasm',name)).size)throw new Error('Missing local WASM: '+name);
 }
 console.log('Verified WebEyeTrack model provenance and local runtime assets');
+
+const tfWasm=eye.tfjsWasm, wasmLock=packages['node_modules/@tensorflow/tfjs-backend-wasm'];
+if(tfWasm.version!==wasmLock.version||tfWasm.integrity!==wasmLock.integrity||tfWasm.commit!=='5f8c90682cb59baff9b948028371dbbc85119243')throw Error('WASM package provenance mismatch');
+for(const asset of tfWasm.assets){
+ const actual=createHash('sha256').update(readFileSync(resolve(dist,'vendor/webeyetrack',asset.path))).digest('hex');
+ if(actual!==asset.sha256)throw Error('TensorFlow WASM asset hash mismatch');
+}
+console.log('Verified pinned TensorFlow WASM package provenance and local binary hashes');
