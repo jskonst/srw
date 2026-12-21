@@ -15,23 +15,23 @@ type Tracker = {
   recordScreenPosition(x:number, y:number, type:'click'): Tracker;
 };
 declare global { interface Window { webgazer?: Tracker | { default: Tracker }; } }
-let loading: Promise<Tracker> | null = null;
 const vendor = new URL('./vendor/webgazer/', document.baseURI);
 function getTracker(): Promise<Tracker> {
-  if (loading) return loading;
-  loading = new Promise((resolve,reject) => {
+  // Each camera run receives a fresh WebGazer closure. A late asynchronous
+  // frame in a stopped singleton cannot attach to a later session callback.
+  return new Promise((resolve,reject) => {
     const script = document.createElement('script');
     script.src = new URL('webgazer.js', vendor).href;
     script.onload = () => {
       const library = window.webgazer;
       const tracker = library && ('default' in library ? library.default : library);
+      script.remove();
       if (tracker?.begin) resolve(tracker);
-      else { script.remove(); loading=null; reject(new Error('WebGazer недоступен')); }
+      else reject(new Error('WebGazer недоступен'));
     };
-    script.onerror = () => { script.remove(); loading=null; reject(new Error('Не удалось загрузить модель')); };
+    script.onerror = () => { script.remove(); reject(new Error('Не удалось загрузить модель')); };
     document.head.appendChild(script);
   });
-  return loading;
 }
 function stopStream() {
   const video=document.getElementById('webgazerVideoFeed') as HTMLVideoElement | null;

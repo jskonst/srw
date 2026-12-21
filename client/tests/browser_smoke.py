@@ -124,7 +124,11 @@ def run(browser, url):
     narrow=browser.new_page(viewport={"width":390,"height":844})
     narrow.goto(url)
     expect(narrow.get_by_role("button",name="Пить",exact=True)).to_be_visible()
-    assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    for width in (390,320):
+        narrow.set_viewport_size({"width":width,"height":844})
+        for engine in ("webgazer","webeyetrack"):
+            narrow.get_by_role("combobox",name="Движок взгляда").select_option(engine)
+            assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth"), narrow.evaluate("({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>[e.tagName,e.className,e.getBoundingClientRect().right]).slice(0,8)})")
     narrow.get_by_role("button",name="Помощь",exact=True).click()
     narrow.get_by_role("button",name="Подтвердить").click()
     expect(narrow.locator(".output strong")).to_have_text("Мне нужна помощь")
@@ -153,6 +157,121 @@ def actual_local_tracker(browser,url):
     context.close()
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
+
+EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',message:'test init error'}:{type:'ready'}}),10);\n      }else if(m.type==='frame'){\n       self.lastId=m.id;const point=window.eyePoint;\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point}}),20);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
+
+def set_eye_point(page, selector):
+    box=page.locator(selector).bounding_box()
+    width=page.evaluate("innerWidth"); height=page.evaluate("innerHeight")
+    x=(box["x"]+box["width"]/2)/width
+    y=(box["y"]+box["height"]/2)/height
+    # Deliberately biased raw model: calibration must learn an affine transform.
+    page.evaluate("p=>window.eyePoint=p", {"x":.18+.65*x+.08*y-.5,"y":.08+.05*x+.72*y-.5})
+
+def run_webeye_mock(browser,url):
+    context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
+    page=context.new_page()
+    page.add_init_script(EYE_WORKER_MOCK)
+    errors=[];outside=[]
+    page.on("pageerror",lambda e: errors.append(str(e)))
+    page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
+    page.clock.install()
+    page.goto(url)
+    select=page.get_by_role("combobox",name="Движок взгляда")
+    expect(select).to_have_value("webgazer")
+    select.select_option("webeyetrack")
+    # Switching while the model is still loading cancels the worker; a late ready
+    # event cannot open a camera or re-enable a previous session.
+    page.evaluate("window.delayEyeInit=true")
+    page.get_by_role("button",name="Включить камеру").click()
+    page.clock.run_for(100)
+    select.select_option("webgazer")
+    page.clock.run_for(100)
+    assert page.evaluate("eyeWorkers[0].terminated")
+    page.evaluate("eyeWorkers[0].onmessage?.({data:{type:'ready'}})")
+    expect(page.locator("#webeyetrackVideoFeed")).to_have_count(0)
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    select.select_option("webeyetrack")
+    page.evaluate("window.delayEyeInit=false;window.failEyeInit=true")
+    page.get_by_role("button",name="Включить камеру").click()
+    page.clock.run_for(200)
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    assert page.evaluate("eyeWorkers[1].terminated")
+    page.evaluate("window.failEyeInit=false")
+    page.get_by_role("button",name="Включить камеру").click()
+    page.clock.run_for(300)
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
+    page.evaluate("window.eyeTrack=document.getElementById('webeyetrackVideoFeed').srcObject.getVideoTracks()[0]")
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    page.get_by_role("button",name="Калибровка").click()
+    for i in range(13):
+        expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
+        set_eye_point(page,".calibration-target")
+        for _ in range(30):
+            page.clock.run_for(100)
+            label=page.locator(".calibration-caption")
+            if not label.count() or f"{i+1}/13" not in label.inner_text():break
+    expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
+    expect(page.locator(".accuracy")).to_contain_text("WebEyeTrack: Проверка 4/4")
+    page.get_by_role("button",name="Включить взгляд").click()
+    set_eye_point(page,"[data-neutral]")
+    page.clock.run_for(600)
+    set_eye_point(page,'[data-gaze-id="drink"]')
+    page.clock.run_for(1800)
+    expect(page.get_by_role("heading",name="Я хочу пить")).to_be_visible()
+    select.select_option("webgazer")
+    assert page.evaluate("eyeTrack.readyState==='ended' && eyeWorkers[2].terminated")
+    page.evaluate("eyeWorkers[2].onmessage?.({data:{type:'point',id:eyeWorkers[2].lastId,point:{x:0,y:0}}})")
+    page.clock.run_for(2500)
+    expect(page.locator(".confirmation")).to_have_count(0)
+    expect(page.locator(".accuracy")).to_have_count(0)
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    expect(page.locator(".output strong")).to_have_text("—")
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    assert not errors, errors
+    assert not outside, outside
+    context.close()
+    print("WebEyeTrack mock: delayed init cancellation, fresh calibration, affine validation, dwell, stop/late callback passed")
+
+def actual_webeye_tracker(browser,url):
+    context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
+    page=context.new_page()
+    errors=[];outside=[];loaded=[]
+    page.on("pageerror",lambda e: errors.append(str(e)))
+    page.on("request",lambda r: loaded.append(r.url))
+    def route_local(route):
+        if route.request.url.startswith((url,"blob:","data:")): route.continue_()
+        else: outside.append(route.request.url); route.abort()
+    page.route("**/*",route_local)
+    page.goto(url)
+    select=page.get_by_role("combobox",name="Движок взгляда")
+    select.select_option("webeyetrack")
+    page.get_by_role("button",name="Включить камеру").click()
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=70000)
+    page.evaluate("window.actualEyeTrack=document.getElementById('webeyetrackVideoFeed').srcObject.getVideoTracks()[0]")
+    assert page.evaluate("actualEyeTrack.readyState")== "live"
+    # Actual model has completed its zero-input warmup; synthetic stream does not
+    # provide a known human gaze, so never claim calibration accuracy.
+    page.wait_for_timeout(600)
+    for name in ("model/model.json","model/group1-shard1of1.bin","face_landmarker.task"):
+        assert any(r.endswith("vendor/webeyetrack/"+name) for r in loaded), loaded
+    assert any("vendor/webeyetrack/wasm/" in r and r.endswith(".wasm") for r in loaded)
+    select.select_option("webgazer")
+    assert page.evaluate("actualEyeTrack.readyState")== "ended"
+    expect(page.locator("#webeyetrackVideoFeed")).to_have_count(0)
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    # Start baseline in the same page after switching; verify independent stream.
+    page.get_by_role("button",name="Включить камеру").click()
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=45000)
+    page.evaluate("window.baselineTrack=document.getElementById('webgazerVideoFeed').srcObject.getVideoTracks()[0]")
+    select.select_option("webeyetrack")
+    assert page.evaluate("baselineTrack.readyState")== "ended"
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    assert not errors, errors
+    assert not outside, outside
+    context.close()
+    print("Actual WebEyeTrack CNN/MediaPipe + WebGazer synthetic camera startup, local assets, switch/stop passed")
+
 if __name__=="__main__":
     with sync_playwright() as pw:
         options={"args":["--no-sandbox","--disable-dev-shm-usage","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
@@ -167,6 +286,8 @@ if __name__=="__main__":
                     try:
                         run(browser,url)
                         actual_local_tracker(browser,url)
+                        run_webeye_mock(browser,url)
+                        actual_webeye_tracker(browser,url)
                         print(f"deployment prefix {prefix}: passed")
                     finally:
                         server.shutdown()
