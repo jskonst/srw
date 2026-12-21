@@ -98,6 +98,7 @@ export class WebEyeTrackSession implements GazeSession {
     if(m.type!=='point'||this.busy?.id!==m.id)return;
     if(currentPhase==='ready')phase('tracking');
     const age=performance.now()-this.busy.time;this.busy=null;
+    if(!stream.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted&&t.enabled)){onSample(null,'stale',age);return;}
     if(m.id<=this.ignoreThrough)return;
     if(!m.point||!this.eyeSetupStarted||m.eyes?.status!=='open'||!m.eyes.ready){onSample(null,age>MAX_FRAME_AGE?'stale':m.point?'eye-setup':m.signal??'no-estimate',age,m.code,age>MAX_FRAME_AGE?undefined:m.eyes,m.timing);return;}
     const raw={x:m.point.x+.5,y:m.point.y+.5};
@@ -112,7 +113,7 @@ export class WebEyeTrackSession implements GazeSession {
    const loop=()=>{
     if(this.stopped)return;
     if(this.busy&&performance.now()-this.busy.time>15000){fail('WebEyeTrack перестал отвечать','timeout');return;}
-    if(!this.busy&&video.readyState>=2&&video.currentTime!==this.lastVideoTime&&video.videoWidth>0){
+    if(!this.busy&&stream.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted&&t.enabled)&&video.readyState>=2&&video.currentTime!==this.lastVideoTime&&video.videoWidth>0){
      this.lastVideoTime=video.currentTime;
      if(canvas.width!==video.videoWidth||canvas.height!==video.videoHeight){canvas.width=video.videoWidth;canvas.height=video.videoHeight;}
      try{

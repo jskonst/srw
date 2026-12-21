@@ -26,7 +26,7 @@ MOCK_SCRIPT="""
  async begin(){
   const stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
   video=document.createElement('video');video.id='webgazerVideoFeed';video.hidden=true;video.srcObject=stream;
-  window.mockTrack=stream.getVideoTracks()[0];document.body.append(video);
+  window.mockTrack=stream.getVideoTracks()[0];Object.defineProperty(video,'currentTime',{get:()=>window.mockFrozen?0:Math.floor(performance.now()/90)/10});video.muted=true;video.playsInline=true;document.body.append(video);await video.play();
   timer=setInterval(()=>{if(window.mockAuto)listener(point)},120);
  },
  pause(){clearInterval(timer);return t},
@@ -95,7 +95,10 @@ def run(browser, url):
     page.clock.install()
     page.goto(url)
     expect(page.get_by_role("heading",name="Доска общения")).to_be_visible()
-    expect(page.get_by_label('Режим выбора')).to_have_value('confirm')
+    expect(page.get_by_label('Режим выбора')).to_have_value('direct')
+    expect(page.get_by_role('combobox',name='Движок взгляда')).to_have_value('webeyetrack')
+    page.get_by_label('Режим выбора').select_option('confirm')
+    page.get_by_role('combobox',name='Движок взгляда').select_option('webgazer')
     assert page.request.get(url+"licenses/index.html").ok
     provenance=page.request.get(url+"licenses/build-source.json")
     assert provenance.ok and provenance.json()["webgazer"]["version"]=="3.5.3"
@@ -234,7 +237,7 @@ def run(browser, url):
             narrow.get_by_role("combobox",name="Движок взгляда").select_option(engine)
             assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth"), narrow.evaluate("({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>[e.tagName,e.className,e.getBoundingClientRect().right]).slice(0,8)})")
     narrow.get_by_role("button",name="Помощь",exact=True).click()
-    narrow.get_by_role("button",name="Подтвердить").click()
+    expect(narrow.locator(".confirmation")).to_have_count(0)
     expect(narrow.locator(".output strong")).to_have_text("Мне нужна помощь")
     narrow.close()
     print("browser: keyboard, mouse dwell/latch/confirmation, synthetic camera calibration/stop, portrait layout passed")
@@ -249,6 +252,7 @@ def actual_local_tracker(browser,url):
         else: outside.append(route.request.url); route.abort()
     page.route("**/*",route_local)
     page.goto(url)
+    page.get_by_role("combobox",name="Движок взгляда").select_option("webgazer")
     page.get_by_role("button",name="Включить камеру").click()
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=45000)
     page.evaluate("()=>window.actualTrack=document.getElementById('webgazerVideoFeed').srcObject.getVideoTracks()[0]")
@@ -289,7 +293,8 @@ def run_webeye_mock(browser,url):
     page.clock.install()
     page.goto(url)
     select=page.get_by_role("combobox",name="Движок взгляда")
-    expect(select).to_have_value("webgazer")
+    expect(select).to_have_value("webeyetrack")
+    page.get_by_label("Режим выбора").select_option("confirm")
     select.select_option("webeyetrack")
     # Switching while the model is still loading cancels the worker; a late ready
     # event cannot open a camera or re-enable a previous session.
@@ -734,6 +739,39 @@ def actual_webeye_tracker(browser,url,force_cpu=False):
     context.close()
     print("Actual WebEyeTrack CNN/MediaPipe + WebGazer synthetic camera startup, local assets, switch/stop passed")
 
+
+def run_cancelled_permission(browser,url):
+    context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
+    page=context.new_page()
+    page.add_init_script(EYE_WORKER_MOCK)
+    page.add_init_script('''(() => {
+      const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      window.pendingRequests=[];
+      navigator.mediaDevices.getUserMedia=constraints=>new Promise((resolve,reject)=>{
+        window.pendingRequests.push(async()=>{try{const stream=await original(constraints);window.lateTrack=stream.getVideoTracks()[0];resolve(stream);}catch(e){reject(e);}});
+      });
+    })()''')
+    page.goto(url)
+    page.get_by_role("button",name="Включить камеру").click()
+    page.wait_for_function("window.pendingRequests?.length===1")
+    page.get_by_role("button",name="Выключить камеру (Esc)").click()
+    expect(page.get_by_role("button",name="Включить камеру")).to_be_enabled()
+    page.get_by_role("button",name="Включить камеру").click()
+    page.wait_for_function("window.pendingRequests?.length===2")
+    page.evaluate("()=>pendingRequests[0]()")
+    page.wait_for_function("window.lateTrack?.readyState==='ended'")
+    expect(page.locator("#webeyetrackVideoFeed")).to_have_count(0)
+    # Finishing the first promise cannot clear the second start or its ownership.
+    expect(page.locator(".startup-status")).to_contain_text("Ожидание доступа")
+    page.evaluate("()=>pendingRequests[1]()")
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
+    assert page.evaluate("lateTrack.readyState==='live'")
+    page.evaluate("lateTrack.dispatchEvent(new Event('ended'))")
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    assert page.evaluate("lateTrack.readyState==='ended'")
+    context.close()
+    print("cancelled permission / late stream / new session ownership / ended track passed")
+
 if __name__=="__main__":
     with sync_playwright() as pw:
         options={"args":["--no-sandbox","--disable-dev-shm-usage","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
@@ -746,6 +784,7 @@ if __name__=="__main__":
                     threading.Thread(target=server.serve_forever,daemon=True).start()
                     url=f"http://127.0.0.1:{server.server_port}{prefix}"
                     try:
+                        run_cancelled_permission(browser,url)
                         run(browser,url)
                         actual_local_tracker(browser,url)
                         run_webeye_mock(browser,url)
