@@ -264,7 +264,7 @@ def actual_local_tracker(browser,url):
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
 
-EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.eyeClosed=false; window.eyeDelay=20; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,setup:false,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='eye-setup'){self.setup=true;}else if(m.type==='frame'){\n       self.lastId=m.id;const point=self.setup&&!window.eyeClosed?window.eyePoint:null;const eyes={status:!self.setup?'waiting':window.eyeClosed?'closed':'open',count:self.setup?16:0,ready:self.setup,left:.16,right:.12,leftThreshold:.088,rightThreshold:.075,leftBlink:.1,rightBlink:window.eyeClosed?.8:.1};\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point,eyes,signal:window.eyeClosed?'eyes-closed':'eye-setup'}}),window.eyeDelay);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
+EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyeSpike=null; window.eyeSpikeUsed=0; window.eyePoint=null; window.eyeClosed=false; window.eyeDelay=20; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,setup:false,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='eye-setup'){self.setup=true;}else if(m.type==='frame'){\n       self.lastId=m.id;const point=self.setup&&!window.eyeClosed?(window.eyeSpike??window.eyePoint):null;if(window.eyeSpike){window.eyeSpikeUsed++;window.eyeSpike=null;}const eyes={status:!self.setup?'waiting':window.eyeClosed?'closed':'open',count:self.setup?16:0,ready:self.setup,left:.16,right:.12,leftThreshold:.088,rightThreshold:.075,leftBlink:.1,rightBlink:window.eyeClosed?.8:.1};\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point,eyes,signal:window.eyeClosed?'eyes-closed':'eye-setup'}}),window.eyeDelay);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
 
 def set_eye_point(page, selector):
     box=page.locator(selector).bounding_box()
@@ -354,6 +354,27 @@ def run_webeye_mock(browser,url):
             if not label.count() or f"{i+1}/13" not in label.inner_text():break
     expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
     expect(page.locator(".accuracy")).to_contain_text("WebEyeTrack: Проверка 4/4")
+    # Actual session's mapped coordinate goes through the same filter as
+    # WebGazer. Exactly one injected synthetic outlier must be suppressed.
+    start_log(page)
+    page.evaluate("window.eyePoint={x:.045,y:-.035}")
+    page.clock.run_for(500)
+    expect(page.locator(".cursor.raw-cursor")).to_be_visible()
+    page.evaluate("window.eyeSpike={x:.305,y:-.015}")
+    page.clock.run_for(180)
+    assert page.evaluate("eyeSpikeUsed")==1
+    assert float(page.locator(".cursor").evaluate("e=>parseFloat(e.style.left)"))<700
+    data=stop_download_log(page)
+    spikes=[e for e in data["events"] if e["kind"]=="sample" and e["raw"] and e["raw"]["x"]>.85]
+    assert len(spikes)==1 and spikes[0]["filtered"]["x"]<.58,spikes
+    page.get_by_label("Сглаживание взгляда").select_option("off")
+    toggle_debug(page,False)
+    page.evaluate("window.eyePoint={x:.305,y:-.015}")
+    page.clock.run_for(300)
+    assert float(page.locator(".cursor").evaluate("e=>parseFloat(e.style.left)"))>1050
+    toggle_debug(page,True)
+    page.get_by_label("Сглаживание взгляда").select_option("balanced")
+    toggle_debug(page,False)
     page.get_by_role("button",name="Включить взгляд").click()
     set_eye_point(page,"[data-neutral]")
     page.clock.run_for(600)
@@ -374,7 +395,7 @@ def run_webeye_mock(browser,url):
     set_eye_point(page,"[data-neutral]")
     page.clock.run_for(600)
     set_eye_point(page,'[data-gaze-id="drink"]')
-    page.clock.run_for(1800)
+    page.clock.run_for(2100)
     expect(page.get_by_role("heading",name="Я хочу пить")).to_be_visible()
     select.select_option("webgazer")
     assert page.evaluate("eyeTrack.readyState==='ended' && eyeWorkers[2].terminated")

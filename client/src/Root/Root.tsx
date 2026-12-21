@@ -9,7 +9,7 @@ import CameraPreview from '../Camera/CameraPreview';
 import {EngineError,phaseText,type EngineId,type GazeSession,type Signal,type EnginePhase,type ErrorCode} from '../Camera/session';
 import {GazeSmoother,type SmoothProfile} from '../gaze/smoothing';
 import {GazeRecorder,browserCapabilities,normalized,type DiagnosticEvent,type RecordingStatus} from '../gaze/recorder';
-import { Dwell, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
+import { Dwell,guardedHit, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
 import { SignalMonitor,initialSignal,signalText } from '../gaze/diagnostic';
 import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT,CALIBRATION_PROFILES,type CalibrationProfile,type TargetQuality } from '../gaze/calibration';
 
@@ -180,10 +180,7 @@ export default function Root() {
     if(current!=='gaze' && current!=='mouse')return;
     if(document.hidden){stop('Вкладка скрыта — камера выключена.');return;}
     setCursor(validPoint(display,innerWidth,innerHeight)?display:null);
-    let hit=classify(point);
-    // A large raw move to another region interrupts dwell while the filter
-    // catches up. Small boundary jitter can still be stabilized.
-    if(point&&raw&&Math.hypot(raw.x-point.x,raw.y-point.y)>.09*Math.min(innerWidth,innerHeight)&&classify(raw)!==hit)hit=null;
+    const hit=guardedHit(point,raw,innerWidth,innerHeight,classify);
     const result=engine.current.feed(hit,performance.now(),holdRef.current);
     setDwell(result);
     if(result.activation)activateRef.current(result.activation);
@@ -201,7 +198,7 @@ export default function Root() {
     else setTracking(false);
     const actualSignal:Signal=valid?'estimate':point?'out-of-screen':signal;
     monitor.current.add(now,actualSignal,valid);
-    const filtered=trackerRef.current==='webgazer'?smoother.current.filter(valid?point:null,now,innerWidth,innerHeight,smoothRef.current):(valid?point:null);
+    const filtered=smoother.current.filter(valid?point:null,now,innerWidth,innerHeight,smoothRef.current);
     const display=rawRef.current?(valid?point:null):filtered;
     const intervalMs=lastSample.current===null?null:Math.max(0,Math.round(now-lastSample.current));
     lastSample.current=now;
@@ -382,10 +379,10 @@ export default function Root() {
        <span>{recordStatus.active?'● Запись':recordStatus.reason?'Запись остановлена':'Запись выключена'} · {Math.round(recordStatus.elapsedMs/1000)} с · {recordStatus.count} событий</span>
       </div>
       <div className="debug-buttons">
-       <label className="hold">Сглаживание WebGazer <select aria-label="Сглаживание WebGazer" value={smoothProfile} onChange={e=>changeSmooth(e.target.value as SmoothProfile)}><option value="balanced">Стабильное</option><option value="responsive">Быстрое</option><option value="off">Выключено</option></select></label>
+       <label className="hold">Сглаживание взгляда <select aria-label="Сглаживание взгляда" value={smoothProfile} onChange={e=>changeSmooth(e.target.value as SmoothProfile)}><option value="balanced">Стабильное</option><option value="responsive">Быстрое</option><option value="off">Выключено</option></select></label>
        <label><input type="checkbox" checked={showRaw} onChange={e=>changeRaw(e.target.checked)}/> Показывать сырой курсор (не меняет фильтр выбора)</label>
       </div>
-      <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. WebEyeTrack сохраняет собственную фильтрацию.</p>
+      <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. Оба движка используют выбранное дополнительное сглаживание курсора и выбора; WebEyeTrack сохраняет внутренний фильтр Калмана. Сырые измерения для калибровки не меняются.</p>
     </details>
     {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
     {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
@@ -414,7 +411,7 @@ export default function Root() {
        {recordStatus.active&&<button className="calibration-action recording-stop" onClick={()=>endRecording()}>● Стоп записи</button>}
        <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
       </div>
-      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — сырая оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель.'} Внешний круг цели показывает ход сбора. Янтарная оценка не засчитывается.</div>
+      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — предварительная оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель, проверка по исходным измерениям.'} Внешний круг цели показывает ход сбора. Янтарная оценка не засчитывается.</div>
       <div className="calibration-debug" data-signal={diagnostic.signal}>
         <strong>{signalText(diagnostic.signal)}</strong>
         {trackerId==='webeyetrack'&&<span>Левый глаз: {eyes?.left?.toFixed(3)??'—'} / {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / {eyes?.rightThreshold?.toFixed(3)??'—'}</span>}

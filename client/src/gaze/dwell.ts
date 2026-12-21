@@ -8,6 +8,15 @@ export function validPoint(p: Point | null, width: number, height: number): p is
   return !!p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
 }
 
+// A large movement of the original engine coordinate into another region
+// interrupts dwell immediately, even while the visual/dwell filter catches up.
+export function guardedHit(point:Point|null,raw:Point|null,width:number,height:number,classify:(p:Point|null)=>Hit):Hit {
+  if(!validPoint(point,width,height)||!validPoint(raw,width,height))return null;
+  const hit=classify(point);
+  if(Math.hypot(raw.x-point.x,raw.y-point.y)>.09*Math.min(width,height)&&classify(raw)!==hit)return null;
+  return hit;
+}
+
 // Continuous fixation; lost tracking or a stale sample never completes a dwell.
 export class Dwell {
   private target: string | null = null;
