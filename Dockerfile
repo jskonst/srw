@@ -1,10 +1,9 @@
-FROM node:lts-alpine as client_builder
+FROM node:22-alpine AS builder
 WORKDIR /app
-COPY ./client/package*.json ./
-RUN npm install
-COPY ./client/ ./
-ENV NODE_ENV="production"
+COPY client/package*.json ./
+COPY client/scripts ./scripts
+RUN npm ci
+COPY client/ ./
 RUN npm run build
-
-FROM nginx
-COPY --from=client_builder /app/build/ /usr/share/nginx/html/
+FROM nginx:alpine
+COPY --from=builder /app/dist/ /usr/share/nginx/html/

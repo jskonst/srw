@@ -1,44 +1,233 @@
-import Grid from "@material-ui/core/Grid";
-import { createStyles, makeStyles, Theme } from "@material-ui/core/styles";
-import React from "react";
-import Camera from "../Camera/Camera";
-import ActionCard from "../Card/ActionCard";
+import { useEffect, useRef, useState } from 'react';
+import ActionCard, { type Card } from '../Card/ActionCard';
+import { CameraSession } from '../Camera/Camera';
+import { Dwell, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
+import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT } from '../gaze/calibration';
 
-const useStyles = makeStyles((theme: Theme) =>
-  createStyles({
-    root: {
-      flexGrow: 1,
-    },
-    paper: {
-      height: 140,
-      width: 100,
-    },
-    control: {
-      padding: theme.spacing(2),
-    },
-  })
-);
+const CARDS: Card[] = [
+  {id:'drink',label:'Пить',phrase:'Я хочу пить',icon:'💧'},
+  {id:'eat',label:'Есть',phrase:'Я хочу есть',icon:'🍽️'},
+  {id:'sleep',label:'Спать',phrase:'Я хочу отдохнуть',icon:'🌙'},
+  {id:'toilet',label:'Туалет',phrase:'Мне нужно в туалет',icon:'🚻'},
+  {id:'yes',label:'Да',phrase:'Да',icon:'✓'},
+  {id:'no',label:'Нет',phrase:'Нет',icon:'✕'},
+  {id:'help',label:'Помощь',phrase:'Мне нужна помощь',icon:'✋'},
+  {id:'pause',label:'Пауза',phrase:'',icon:'Ⅱ'},
+];
+const CONFIRM:Card={id:'confirm',label:'Подтвердить',phrase:'',icon:'✓'};
+const CANCEL:Card={id:'cancel',label:'Отменить',phrase:'',icon:'✕'};
+type Mode = 'manual' | 'mouse' | 'starting' | 'camera-ready' | 'calibrating' | 'camera-paused' | 'gaze';
+
+function classify(point:Point|null): Hit {
+  if (!validPoint(point,innerWidth,innerHeight)) return null;
+  const element = document.elementFromPoint(point.x,point.y);
+  if (element?.closest('[data-neutral]')) return 'neutral';
+  const button = element?.closest<HTMLElement>('[data-gaze-id]');
+  if (!button) return null;
+  const box=button.getBoundingClientRect();
+  const margin=Math.min(12,box.width*.08,box.height*.08);
+  if(point.x<box.left+margin || point.x>box.right-margin || point.y<box.top+margin || point.y>box.bottom-margin) return null;
+  return button.dataset.gazeId || null;
+}
+
+function speakLocally(text:string):boolean {
+  if (!('speechSynthesis' in window)) return false;
+  const voice = speechSynthesis.getVoices().find(v=>v.localService && v.lang.toLowerCase().startsWith('ru'));
+  if (!voice) return false;
+  speechSynthesis.cancel();
+  const utterance=new SpeechSynthesisUtterance(text);
+  utterance.voice=voice; utterance.lang=voice.lang;
+  speechSynthesis.speak(utterance);
+  return true;
+}
 
 export default function Root() {
-  const classes = useStyles();
-  const items = ["Пить", "Есть","Спать","Туалет"];
+  const [mode,setMode]=useState<Mode>('manual');
+  const modeRef=useRef<Mode>('manual');
+  const [message,setMessage]=useState('Камера выключена. Доступны мышь, касание и клавиатура.');
+  const [pending,setPending]=useState<Card|null>(null);
+  const pendingRef=useRef<Card|null>(null);
+  const [request,setRequest]=useState('');
+  const [hold,setHold]=useState(1500);
+  const holdRef=useRef(1500);
+  const [dwell,setDwell]=useState<DwellResult>({target:null,progress:0,activation:null,locked:true});
+  const engine=useRef(new Dwell());
+  const camera=useRef<CameraSession|null>(null);
+  const [starting,setStarting]=useState(false);
+  const calibration=useRef<Calibration|null>(null);
+  const [step,setStep]=useState(0);
+  const [calibrated,setCalibrated]=useState(false);
+  const calibratedRef=useRef(false);
+  const [tracking,setTracking]=useState(false);
+  const lastValid=useRef(0);
+  const mousePoint=useRef<Point|null>(null);
+  const [cursor,setCursor]=useState<Point|null>(null);
+  const [voiceMessage,setVoiceMessage]=useState('');
+  const [autoVoice,setAutoVoice]=useState(false);
+  const autoVoiceRef=useRef(false);
 
-  return (
-    <Grid container className={classes.root} spacing={2}>
-      <Grid item xs={12}>
-        <Camera/>
-      </Grid>
-      <Grid item xs={12}>
-        <Grid container justify="center" spacing={2}>
-          {items.map((value) => (
-            <Grid key={value} item>
-                <ActionCard 
-                 caption={value}
-                 className={classes.paper}/>
-            </Grid>
-          ))}
-        </Grid>
-      </Grid>
-    </Grid>
-  );
+  const updateMode=(next:Mode)=>{modeRef.current=next;setMode(next);};
+  const setChoice=(next:Card|null)=>{pendingRef.current=next;setPending(next);};
+  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);};
+  const resetDwell=()=>{setDwell(engine.current.reset());setCursor(null);};
+  const stop=(reason='Камера выключена. Выбор возможен вручную.')=>{
+    camera.current?.stop(); camera.current=null; calibration.current=null;
+    invalidate(); resetDwell();setChoice(null);setTracking(false);lastValid.current=0;
+    mousePoint.current=null;updateMode('manual');setMessage(reason);
+  };
+  const pause=(reason='Управление взглядом на паузе. Для продолжения нажмите кнопку вручную.')=>{
+    const current=modeRef.current;
+    resetDwell();setChoice(null);calibration.current=null;
+    if(current==='mouse'){mousePoint.current=null;updateMode('manual');}
+    else if(camera.current){updateMode('camera-paused');}
+    else updateMode('manual');
+    setMessage(reason);
+  };
+  const activate=(id:string)=>{
+    if (id==='pause'){pause();return;}
+    if(pendingRef.current){
+      if(id==='confirm'){
+        const phrase=pendingRef.current.phrase;
+        setRequest(phrase);setVoiceMessage('');
+        if(autoVoiceRef.current && !speakLocally(phrase))setVoiceMessage('Локальный русский голос недоступен. Сообщение остаётся на экране.');
+        setChoice(null); resetDwell();setMessage('Сообщение подтверждено и показано на экране.');
+      }else if(id==='cancel'){setChoice(null);resetDwell();setMessage('Выбор отменён.');}
+      return;
+    }
+    const card=CARDS.find(c=>c.id===id);
+    if(card){setChoice(card);resetDwell();setMessage('Проверьте выбранное сообщение. Подтвердите или отмените.');}
+  };
+  const activateRef=useRef(activate);activateRef.current=activate;
+  function feed(point:Point|null) {
+    const current=modeRef.current;
+    if(current!=='gaze' && current!=='mouse')return;
+    if(document.hidden){stop('Вкладка скрыта — камера выключена.');return;}
+    const valid=validPoint(point,innerWidth,innerHeight);
+    setCursor(valid?point:null);
+    const result=engine.current.feed(classify(point),performance.now(),holdRef.current);
+    setDwell(result);
+    if(result.activation)activateRef.current(result.activation);
+  }
+  const receive=(point:Point|null)=>{
+    const now=performance.now();
+    const valid=validPoint(point,innerWidth,innerHeight);
+    if(valid){lastValid.current=now;setTracking(true);}
+    else setTracking(false);
+    if(modeRef.current==='calibrating' && calibration.current){
+      const c=calibration.current;
+      const result=c.step(now,valid?point:null,innerWidth,innerHeight,p=>camera.current?.record(p));
+      if(result==='next')setStep(c.index);
+      if(result==='passed'||result==='failed'){
+        calibration.current=null;
+        if(result==='passed'){
+          calibratedRef.current=true;setCalibrated(true);
+          updateMode('camera-paused');setMessage('Проверка 4 точек пройдена. Для начала выбора включите управление взглядом.');
+        }else{
+          invalidate();updateMode('camera-paused');setMessage('Проверка точности не пройдена. Поправьте свет и положение камеры; повторите калибровку.');
+        }
+      }
+    }else if(modeRef.current==='gaze')feed(valid?point:null);
+  };
+  const receiveRef=useRef(receive);receiveRef.current=receive;
+
+  async function startCamera(){
+    if(starting||camera.current)return;
+    const session=new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
+    resetDwell();invalidate();setChoice(null);setMessage('Разрешите доступ к камере. Микрофон не запрашивается.');
+    try{
+      const ok=await session.start(p=>{if(camera.current===session)receiveRef.current(p);});
+      if(ok&&camera.current===session){updateMode('camera-ready');setMessage('Камера включена. Смотрите на экран; начните калибровку вручную.');}
+    }catch(error){
+      if(camera.current===session)stop(error instanceof Error?'Камера недоступна: '+error.message:'Камера недоступна.');
+    }finally{setStarting(false);}
+  }
+  async function startCalibration(){
+    const session=camera.current;
+    if(!session||!['camera-ready','camera-paused','gaze'].includes(modeRef.current))return;
+    invalidate();resetDwell();setChoice(null);updateMode('calibrating');
+    setStep(0);setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
+    try{
+      await session.clear();
+      if(camera.current===session&&modeRef.current==='calibrating')calibration.current=new Calibration(performance.now());
+    }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
+  }
+  function enableGaze(){
+    if(!camera.current||!calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
+    resetDwell();setChoice(null);updateMode('gaze');setMessage('Смотрите сначала на нейтральную полосу, затем на карточку.');
+  }
+  function mouseMode(){
+    stop('Режим тренировки. Камера не используется.');
+    updateMode('mouse');setMessage('Тренировка мышью: наведите курсор на нейтральную полосу, затем удерживайте над карточкой.');
+  }
+
+  useEffect(()=>{
+    const interval=window.setInterval(()=>{
+      const now=performance.now();
+      if(modeRef.current==='mouse')feed(mousePoint.current);
+      else if(modeRef.current==='gaze'){
+        const expired=engine.current.expire(now);
+        if(expired){setDwell(expired);setCursor(null);}
+      }
+      if(now-lastValid.current>650)setTracking(false);
+      if(modeRef.current==='calibrating'&&calibration.current&&now-calibration.current.started>TARGET_TIMEOUT){
+        invalidate();pause('Калибровка прервана: нет стабильного сигнала. Поправьте камеру и повторите.');
+      }
+    },80);
+    const move=(e:PointerEvent)=>{if(modeRef.current==='mouse')mousePoint.current={x:e.clientX,y:e.clientY};};
+    const leave=()=>{mousePoint.current=null;};
+    const hidden=()=>{if(document.hidden)stop('Вкладка скрыта — камера выключена.');};
+    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();stop('Остановлено клавишей Escape.');}};
+    const resize=()=>{if(camera.current){invalidate();pause('Размер окна изменился. Нужна повторная калибровка.');}else resetDwell();};
+    const blur=()=>{if(['mouse','gaze','calibrating'].includes(modeRef.current))pause('Окно потеряло фокус. Выбор приостановлен.');};
+    window.addEventListener('pointermove',move);document.documentElement.addEventListener('pointerleave',leave);
+    window.addEventListener('keydown',key);window.addEventListener('resize',resize);window.addEventListener('blur',blur);
+    document.addEventListener('visibilitychange',hidden);
+    return ()=>{clearInterval(interval);camera.current?.stop();window.removeEventListener('pointermove',move);
+      document.documentElement.removeEventListener('pointerleave',leave);window.removeEventListener('keydown',key);
+      window.removeEventListener('resize',resize);window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',hidden);};
+  // Callbacks read refs, so the timer/listeners deliberately install once.
+  },[]);
+
+  const gazeActive=mode==='gaze'||mode==='mouse';
+  const cameraOn=mode!=='manual'&&mode!=='mouse';
+  return <main className="shell">
+    <div inert={mode==='calibrating'}>
+    <header className="header"><div><p className="eyebrow">SRW · ВЗГЛЯД</p><h1>Доска общения</h1></div>
+      <span className={'indicator '+(gazeActive?'on':'')}>{mode==='mouse'?'Тренировка':mode==='gaze'?'Взгляд активен':cameraOn?'Камера / настройка':'Ручной режим'}</span>
+    </header>
+    <div className="toolbar" aria-label="Управление">
+      {!cameraOn && <button onClick={startCamera} disabled={starting}>Включить камеру</button>}
+      {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'}>Калибровка</button>}
+      {cameraOn && calibrated && mode!=='gaze' && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
+      {gazeActive && <button onClick={()=>pause()}>Пауза</button>}
+      <button onClick={mouseMode} disabled={cameraOn||mode==='mouse'||starting}>Тренировка мышью</button>
+      {cameraOn && <button className="stop" onClick={()=>stop()}>Выключить камеру (Esc)</button>}
+      {mode==='mouse' && <button onClick={()=>stop()}>Выйти из тренировки (Esc)</button>}
+      <label className="hold">Удержание <select aria-label="Время удержания" value={hold} onChange={e=>{const value=Number(e.target.value);holdRef.current=value;setHold(value);resetDwell();}}>
+        <option value={1000}>1 с</option><option value={1500}>1,5 с</option><option value={2000}>2 с</option><option value={3000}>3 с</option>
+      </select></label>
+    </div>
+    <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
+    <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
+    {pending ? <section className="confirmation" aria-label="Подтверждение">
+      <h2>{pending.phrase}</h2><p>Это сообщение ещё не подтверждено.</p>
+      <div className="confirm-row">{[CANCEL,CONFIRM].map(card=><ActionCard key={card.id} card={card} active={dwell.target===card.id} progress={dwell.target===card.id?dwell.progress:0} onClick={()=>activate(card.id)}/>)}</div>
+    </section>:<section className="board" aria-label="Карточки общения">{CARDS.map(card=><ActionCard key={card.id} card={card} active={dwell.target===card.id} progress={dwell.target===card.id?dwell.progress:0} onClick={()=>activate(card.id)}/>)}</section>}
+    <section className="output" aria-label="Сообщение"><span>Подтверждённое сообщение</span><strong aria-live="polite">{request||'—'}</strong>
+      <div className="output-actions">
+        <button disabled={!request} onClick={()=>{setVoiceMessage(speakLocally(request)?'':'Нет локального русского голоса.');}}>Озвучить</button>
+        <button disabled={!request} onClick={()=>{setRequest('');setVoiceMessage('');}}>Очистить</button>
+        <label><input type="checkbox" checked={autoVoice} onChange={e=>{autoVoiceRef.current=e.target.checked;setAutoVoice(e.target.checked);}}/> Озвучивать подтверждение локально</label>
+      </div>
+      {voiceMessage&&<p role="status">{voiceMessage}</p>}
+    </section>
+    <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер.</footer>
+    </div>
+    {cursor&&gazeActive&&<span className="cursor" style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
+    {mode==='calibrating'&&<div className="calibration" role="dialog" aria-modal="true" aria-label="Калибровка взгляда">
+      <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
+      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length}</strong><br/>Смотрите на светлую точку, не нажимайте.</div>
+      <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}/>
+    </div>}
+  </main>;
 }

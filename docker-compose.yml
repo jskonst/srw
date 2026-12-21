@@ -1,10 +1,8 @@
-version: '3'
 services:
   web:
     image: jskonst/eye_view
-    build: 
+    build:
       context: .
       dockerfile: Dockerfile
     ports:
-      - 5000:80
-
+      - "127.0.0.1:5000:80"
