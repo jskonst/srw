@@ -391,6 +391,72 @@ def run_webeye_mock(browser,url):
     context.close()
     print("WebEyeTrack mock: delayed init cancellation, fresh calibration, affine validation, dwell, stop/late callback passed")
 
+def run_precise(browser,url,engine):
+    context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
+    page=context.new_page()
+    errors=[];outside=[]
+    page.on("pageerror",lambda e: errors.append(str(e)))
+    page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
+    if engine=="webeyetrack":page.add_init_script(EYE_WORKER_MOCK)
+    else:page.route("**/vendor/webgazer/webgazer.js",lambda route:route.fulfill(body=MOCK_SCRIPT,content_type="text/javascript"))
+    page.clock.install()
+    page.goto(url)
+    select=page.get_by_role("combobox",name="Движок взгляда")
+    select.select_option(engine)
+    start_log(page)
+    page.get_by_role("button",name="Включить камеру").click()
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
+    if engine=="webeyetrack":
+        page.get_by_role("button",name="Настроить открытие глаз").click()
+        page.clock.run_for(300)
+    profile=page.get_by_label("Режим калибровки")
+    expect(profile).to_have_value("quick")
+    profile.select_option("precise")
+    page.get_by_role("button",name="Калибровка").click()
+    expect(page.locator(".calibration-caption")).to_contain_text("точная")
+    expect(page.locator(".calibration-caption")).to_contain_text("не на курсор")
+    expect(page.locator(".calibration-debug progress")).to_have_attribute("max","16")
+    if engine=="webeyetrack":
+        # A visibly unstable raw series retries collection rather than accepting
+        # a target or learning a biased correction. Only synthetic coordinates.
+        page.clock.run_for(1600)
+        for n in range(24):
+            page.evaluate("p=>window.eyePoint=p",{"x":-.25 if n%2 else .35,"y":0})
+            page.clock.run_for(130)
+        expect(page.locator(".quality-warn")).to_contain_text("повтор сбора")
+        expect(page.locator(".calibration-caption")).to_contain_text("1/13")
+    for i in range(13):
+        expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
+        if i==9:expect(page.locator(".calibration-caption")).to_contain_text("не обучают модель")
+        if engine=="webeyetrack":set_eye_point(page,".calibration-target")
+        else:
+            box=page.locator(".calibration-target").bounding_box()
+            # First validation deliberately wrong; strict independent gate must fail.
+            page.evaluate("p=>window.mockPoint(p)",{"x":box["x"]+box["width"]/2+(200 if i==9 else 0),"y":box["y"]+box["height"]/2})
+        for _ in range(70):
+            page.clock.run_for(120)
+            label=page.locator(".calibration-caption")
+            if not label.count() or f"{i+1}/13" not in label.inner_text():break
+    if engine=="webeyetrack":
+        expect(page.locator(".accuracy")).to_contain_text("Проверка 4/4")
+        expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
+    else:
+        expect(page.locator(".accuracy")).to_contain_text("Проверка 3/4")
+        expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+        assert page.evaluate("mockRecords")==45
+    data=stop_download_log(page);events=data["events"]
+    assert any(e["kind"]=="settings" and e.get("calibrationProfile")=="precise" for e in events)
+    accepted=[e for e in events if e["kind"]=="target-quality" and e["accepted"]]
+    assert len(accepted)==13 and all(e["count"]>=16 for e in accepted),accepted
+    assert len([e for e in events if e["kind"]=="validation"])==4
+    if engine=="webeyetrack":assert any(e["kind"]=="target-quality" and not e["accepted"] for e in events)
+    page.keyboard.press("Escape")
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    assert not errors,errors
+    assert not outside,outside
+    context.close()
+    print("Precise synthetic calibration:",engine,"verified, unchanged gate")
+
 def actual_webeye_tracker(browser,url,force_cpu=False):
     context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
     page=context.new_page()
@@ -466,6 +532,8 @@ if __name__=="__main__":
                         run_webeye_mock(browser,url)
                         actual_webeye_tracker(browser,url)
                         if prefix=='/srw/':actual_webeye_tracker(browser,url,force_cpu=True)
+                        run_precise(browser,url,'webgazer')
+                        run_precise(browser,url,'webeyetrack')
                         print(f"deployment prefix {prefix}: passed")
                     finally:
                         server.shutdown()

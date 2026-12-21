@@ -47,3 +47,38 @@ it('does not pass the training target when upstream recorded no eye features',()
  expect(c.recorded).toBe(0);
  expect(c.index).toBe(0);
 });
+
+it('precise mode collects 2s and at least 16 samples after settle, equal target weighting',()=>{
+ for(const recordLimit of [undefined,5]){
+  const c=new Calibration(0,true,recordLimit,'precise');let t=0;let recorded=0;let result='';
+  const counts:number[]=[];
+  for(let i=0;i<TARGETS.length;i++){
+   const p=targetPoint(i,1000,800);const start=t;
+   for(let n=0;n<100;n++){t+=120;result=c.step(t,p,1000,800,()=>{recorded++;return true},(_target,samples)=>counts.push(samples.length));if(result!=='waiting')break;}
+   expect(result).toBe(i===TARGETS.length-1?'passed':'next');
+   expect(t-start).toBeGreaterThanOrEqual(3500);
+   if(recordLimit&&i<TRAIN.length)expect(recorded).toBe((i+1)*5);
+  }
+  expect(counts).toHaveLength(9);expect(Math.min(...counts)).toBeGreaterThanOrEqual(16);
+  expect(c.metrics.every(m=>m.count>=16)).toBe(true);
+  if(recordLimit)expect(recorded).toBe(45);
+ }
+});
+it('precise mode retries unstable training windows, never re-records WebGazer beyond five',()=>{
+ const c=new Calibration(0,true,5,'precise');let records=0;let complete=0;let result='';
+ for(let t=0;t<20000;t+=120){
+  result=c.step(t,{x:Math.floor(t/120)%2?100:800,y:400},1000,800,()=>{records++;return true},()=>complete++);
+  if(result==='failed')break;
+ }
+ expect(result).toBe('failed');expect(records).toBe(5);expect(complete).toBe(0);
+ expect(c.failure).toContain('нестабильная');expect(c.quality?.accepted).toBe(false);expect(c.index).toBe(0);
+});
+it('precise validation keeps original thresholds and fails the first bad full verification window',()=>{
+ const c=new Calibration(0,true,undefined,'precise');let t=0;let result='';
+ for(let i=0;i<TARGETS.length;i++){
+  const target=targetPoint(i,1000,800);
+  const p=i===TRAIN.length?{x:target.x+180,y:target.y}:target;
+  for(let n=0;n<100;n++){t+=120;result=c.step(t,p,1000,800,()=>{});if(result!=='waiting')break;}
+ }
+ expect(result).toBe('failed');expect(c.validation).toEqual([false,true,true,true]);expect(c.metrics[0].medianPx).toBe(180);
+});
