@@ -1,4 +1,5 @@
 import type { Point } from './dwell';
+import {median} from './affine';
 export const TRAIN = [
   [.12,.14],[.5,.14],[.88,.14], [.88,.5],[.5,.5],[.12,.5],
   [.12,.86],[.5,.86],[.88,.86],
@@ -12,23 +13,39 @@ export const TARGET_TIMEOUT = 18000;
 export const targetPoint = (index: number, width: number, height: number): Point =>
   ({x: TARGETS[index][0] * width, y: TARGETS[index][1] * height});
 
-export function validationPass(errors: number[], minViewport: number) {
-  if (errors.length < REQUIRED_SAMPLES || !Number.isFinite(minViewport) || minViewport <= 0 ||
-      errors.some(e => !Number.isFinite(e) || e < 0)) return false;
-  const sorted = [...errors].sort((a,b)=>a-b);
-  return sorted[Math.floor(sorted.length / 2)] <= minViewport * .12 &&
-    sorted.filter(e => e <= minViewport * .18).length >= Math.ceil(sorted.length * .8);
+export type Metric={medianPx:number;within18Pct:number;count:number;pass:boolean};
+export function validationMetric(errors:number[],minViewport:number):Metric {
+  if(errors.length<REQUIRED_SAMPLES||!Number.isFinite(minViewport)||minViewport<=0||
+     errors.some(e=>!Number.isFinite(e)||e<0))return {medianPx:Infinity,within18Pct:0,count:errors.length,pass:false};
+  const sorted=[...errors].sort((a,b)=>a-b);
+  const medianPx=sorted[Math.floor(sorted.length/2)];
+  const count=sorted.filter(e=>e<=minViewport*.18).length;
+  return {medianPx,within18Pct:count/sorted.length*100,count:sorted.length,
+    pass:medianPx<=minViewport*.12&&count>=Math.ceil(sorted.length*.8)};
 }
-
+export function validationPass(errors: number[], minViewport: number) {
+  return validationMetric(errors,minViewport).pass;
+}
 export class Calibration {
   index = 0;
   started: number;
   firstValid: number | null = null;
   lastValid: number | null = null;
   samples: number[] = [];
+  positions: Point[]=[];
   validation: boolean[] = [];
-  constructor(now: number) { this.started = now; }
-  step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => void):
+  metrics:Metric[]=[];
+  failure:string|null=null;
+  constructor(now: number,private rawTraining=false) { this.started = now; }
+  private resetSamples(){this.samples=[];this.positions=[];this.firstValid=null;this.lastValid=null;}
+  summary(){
+    if(!this.metrics.length)return '';
+    const error=median(this.metrics.map(m=>m.medianPx));
+    const passed=this.metrics.filter(m=>m.pass).length;
+    return 'Проверка '+passed+'/'+this.metrics.length+' точек; медианная ошибка '+Math.round(error)+' px.';
+  }
+  step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => void,
+    completeTarget?:(target:Point,samples:Point[],index:number)=>void):
   'waiting' | 'next' | 'passed' | 'failed' {
     if (now - this.started > TARGET_TIMEOUT) return 'failed';
     if (now - this.started < SETTLE_MS) return 'waiting';
@@ -37,20 +54,28 @@ export class Calibration {
     // Before the first model estimate exists, WebGazer records the newest available eye features.
     if (training) record(target);
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
-        p.x < 0 || p.y < 0 || p.x >= width || p.y >= height) {
-      this.samples=[]; this.firstValid=null; this.lastValid=null;
-      return 'waiting';
+        (!(training&&this.rawTraining)&&(p.x < 0 || p.y < 0 || p.x >= width || p.y >= height))) {
+      this.resetSamples();return 'waiting';
     }
     if (this.lastValid !== null && (now < this.lastValid || now-this.lastValid > 650)) {
-      this.samples=[]; this.firstValid=null;
+      this.resetSamples();
     }
     if (this.firstValid === null) this.firstValid=now;
     this.lastValid=now;
     this.samples.push(Math.hypot(p.x-target.x,p.y-target.y));
+    this.positions.push({x:p.x,y:p.y});
     if (this.samples.length < REQUIRED_SAMPLES || now-this.firstValid < SAMPLE_SPAN_MS) return 'waiting';
-    if (!training) this.validation.push(validationPass(this.samples,Math.min(width,height)));
+    if(training){
+      try{completeTarget?.(target,this.positions,this.index);}catch(error){
+        this.failure=error instanceof Error?error.message:'Не удалось откалибровать модель';
+        this.resetSamples();return 'failed';
+      }
+    }else{
+      const metric=validationMetric(this.samples,Math.min(width,height));
+      this.metrics.push(metric);this.validation.push(metric.pass);
+    }
     this.index++;
-    this.started=now; this.samples=[]; this.firstValid=null; this.lastValid=null;
+    this.started=now;this.resetSamples();
     if (this.index < TARGETS.length) return 'next';
     return this.validation.length === VERIFY.length && this.validation.every(Boolean) ? 'passed':'failed';
   }

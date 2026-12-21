@@ -1,0 +1,38 @@
+// @ts-nocheck -- upstream WebEyeTrack uses non-strict TS. See LICENSE and UPSTREAM.md.
+import { FaceLandmarker, FilesetResolver, DrawingUtils, FaceLandmarkerResult } from "@mediapipe/tasks-vision";
+
+// References
+// https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js#video
+export default class FaceLandmarkerClient {
+  private faceLandmarker: any;
+
+  constructor(private assetBase: string) {
+  }
+
+  async initialize() {
+    const filesetResolver = await FilesetResolver.forVisionTasks(
+      new URL("wasm/",this.assetBase).href.replace(/\/$/, "")
+    );
+    this.faceLandmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+      baseOptions: {
+        modelAssetPath: new URL("face_landmarker.task",this.assetBase).href,
+        delegate: "CPU",
+      },
+      outputFaceBlendshapes: true,
+      outputFacialTransformationMatrixes: true,
+      runningMode: "IMAGE",
+      numFaces: 1,
+    });
+  }
+
+  async processFrame(frame: ImageData): Promise<FaceLandmarkerResult | null> {
+    if (!this.faceLandmarker) {
+      console.error("FaceLandmarker is not loaded yet.");
+      return null;
+    }
+
+    let result: FaceLandmarkerResult;
+    result = await this.faceLandmarker.detect(frame);
+    return result;
+  }
+}

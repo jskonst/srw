@@ -40,3 +40,6 @@ footer {font-size:.9rem;color:#b8c5d2;line-height:1.5;margin-top:15px;}
 
 footer a { color: #b9def2; text-underline-offset: 3px; }
 footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
+
+.accuracy {color:#b9def2;font-size:.95rem;margin:.5rem 0;}
+.hold select{max-width:100%;}

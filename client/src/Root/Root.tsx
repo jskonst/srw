@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import ActionCard, { type Card } from '../Card/ActionCard';
 import { CameraSession } from '../Camera/Camera';
+import { WebEyeTrackSession } from '../Camera/WebEyeTrackSession';
+import type { EngineId,GazeSession } from '../Camera/session';
 import { Dwell, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
 import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT } from '../gaze/calibration';
 
@@ -52,7 +54,10 @@ export default function Root() {
   const holdRef=useRef(1500);
   const [dwell,setDwell]=useState<DwellResult>({target:null,progress:0,activation:null,locked:true});
   const engine=useRef(new Dwell());
-  const camera=useRef<CameraSession|null>(null);
+  const camera=useRef<GazeSession|null>(null);
+  const [trackerId,setTrackerId]=useState<EngineId>('webgazer');
+  const trackerRef=useRef<EngineId>('webgazer');
+  const [accuracy,setAccuracy]=useState('');
   const [starting,setStarting]=useState(false);
   const calibration=useRef<Calibration|null>(null);
   const [step,setStep]=useState(0);
@@ -68,7 +73,7 @@ export default function Root() {
 
   const updateMode=(next:Mode)=>{modeRef.current=next;setMode(next);};
   const setChoice=(next:Card|null)=>{pendingRef.current=next;setPending(next);};
-  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);};
+  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);setAccuracy('');};
   const resetDwell=()=>{setDwell(engine.current.reset());setCursor(null);};
   const stop=(reason='Камера выключена. Выбор возможен вручную.')=>{
     camera.current?.stop(); camera.current=null; calibration.current=null;
@@ -115,15 +120,18 @@ export default function Root() {
     else setTracking(false);
     if(modeRef.current==='calibrating' && calibration.current){
       const c=calibration.current;
-      const result=c.step(now,valid?point:null,innerWidth,innerHeight,p=>camera.current?.record(p));
+      const session=camera.current;
+      const sample=session?.rawTraining&&c.index<TRAIN.length?point:(valid?point:null);
+      const result=c.step(now,sample,innerWidth,innerHeight,p=>session?.record(p),
+        (target,samples,index)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight));
       if(result==='next')setStep(c.index);
       if(result==='passed'||result==='failed'){
         calibration.current=null;
         if(result==='passed'){
           calibratedRef.current=true;setCalibrated(true);
-          updateMode('camera-paused');setMessage('Проверка 4 точек пройдена. Для начала выбора включите управление взглядом.');
+          updateMode('camera-paused');setAccuracy(c.summary());setMessage('Проверка 4 точек пройдена. Для начала выбора включите управление взглядом.');
         }else{
-          invalidate();updateMode('camera-paused');setMessage('Проверка точности не пройдена. Поправьте свет и положение камеры; повторите калибровку.');
+          invalidate();setAccuracy(c.summary());updateMode('camera-paused');setMessage(c.failure||'Проверка точности не пройдена. Поправьте свет и положение камеры; повторите калибровку.');
         }
       }
     }else if(modeRef.current==='gaze')feed(valid?point:null);
@@ -132,10 +140,10 @@ export default function Root() {
 
   async function startCamera(){
     if(starting||camera.current)return;
-    const session=new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
+    const session:GazeSession=trackerRef.current==='webeyetrack'?new WebEyeTrackSession():new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
     resetDwell();invalidate();setChoice(null);setMessage('Разрешите доступ к камере. Микрофон не запрашивается.');
     try{
-      const ok=await session.start(p=>{if(camera.current===session)receiveRef.current(p);});
+      const ok=await session.start(p=>{if(camera.current===session)receiveRef.current(p);},message=>{if(camera.current===session)stop(message);});
       if(ok&&camera.current===session){updateMode('camera-ready');setMessage('Камера включена. Смотрите на экран; начните калибровку вручную.');}
     }catch(error){
       if(camera.current===session)stop(error instanceof Error?'Камера недоступна: '+error.message:'Камера недоступна.');
@@ -148,12 +156,17 @@ export default function Root() {
     setStep(0);setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
     try{
       await session.clear();
-      if(camera.current===session&&modeRef.current==='calibrating')calibration.current=new Calibration(performance.now());
+      if(camera.current===session&&modeRef.current==='calibrating')calibration.current=new Calibration(performance.now(),!!session.rawTraining);
     }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
   }
   function enableGaze(){
     if(!camera.current||!calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
     resetDwell();setChoice(null);updateMode('gaze');setMessage('Смотрите сначала на нейтральную полосу, затем на карточку.');
+  }
+  function switchTracker(next:EngineId){
+    if(next===trackerRef.current)return;
+    stop('Движок изменён. Камера и старая калибровка сброшены; включите камеру и пройдите проверку заново.');
+    trackerRef.current=next;setTrackerId(next);
   }
   function mouseMode(){
     stop('Режим тренировки. Камера не используется.');
@@ -196,6 +209,9 @@ export default function Root() {
       <span className={'indicator '+(gazeActive?'on':'')}>{mode==='mouse'?'Тренировка':mode==='gaze'?'Взгляд активен':cameraOn?'Камера / настройка':'Ручной режим'}</span>
     </header>
     <div className="toolbar" aria-label="Управление">
+      <label className="hold">Движок <select aria-label="Движок взгляда" value={trackerId} onChange={e=>switchTracker(e.target.value as EngineId)}>
+        <option value="webgazer">WebGazer (базовый)</option><option value="webeyetrack">WebEyeTrack (эксперимент)</option>
+      </select></label>
       {!cameraOn && <button onClick={startCamera} disabled={starting}>Включить камеру</button>}
       {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'}>Калибровка</button>}
       {cameraOn && calibrated && mode!=='gaze' && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
@@ -208,6 +224,7 @@ export default function Root() {
       </select></label>
     </div>
     <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
+    {accuracy&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
     {pending ? <section className="confirmation" aria-label="Подтверждение">
       <h2>{pending.phrase}</h2><p>Это сообщение ещё не подтверждено.</p>
