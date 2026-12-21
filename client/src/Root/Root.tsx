@@ -221,7 +221,7 @@ export default function Root() {
       </div>
       {voiceMessage&&<p role="status">{voiceMessage}</p>}
     </section>
-    <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер.</footer>
+    <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер. <a href="./licenses/index.html">Исходники и лицензии</a>.</footer>
     </div>
     {cursor&&gazeActive&&<span className="cursor" style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
     {mode==='calibrating'&&<div className="calibration" role="dialog" aria-modal="true" aria-label="Калибровка взгляда">

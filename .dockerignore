@@ -2,3 +2,5 @@ client/node_modules
 client/dist
 client/public/vendor
 .git
+
+client/public/licenses/build-source.json

@@ -4,6 +4,7 @@ import http.server
 import os
 from pathlib import Path
 import threading
+from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
 DIST=Path(__file__).resolve().parents[1]/"dist"
@@ -32,7 +33,22 @@ MOCK_SCRIPT="""
 """
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, subpath="/", **kwargs):
+        self.subpath=subpath
+        super().__init__(*args, **kwargs)
     def log_message(self, *_): pass
+    def translate_path(self, path):
+        # A project Pages site only owns its prefix. A broken absolute asset
+        # path must fail here rather than accidentally loading from the root.
+        pathname=urlsplit(path).path
+        if self.subpath!="/":
+            if pathname==self.subpath.rstrip("/"):
+                pathname="/"
+            elif pathname.startswith(self.subpath):
+                pathname="/"+pathname[len(self.subpath):]
+            else:
+                return str(DIST/".invalid-outside-prefix")
+        return super().translate_path(pathname)
 
 def move_to(page, selector):
     box=page.locator(selector).bounding_box()
@@ -48,6 +64,10 @@ def run(browser, url):
     page.clock.install()
     page.goto(url)
     expect(page.get_by_role("heading",name="Доска общения")).to_be_visible()
+    assert page.request.get(url+"licenses/index.html").ok
+    provenance=page.request.get(url+"licenses/build-source.json")
+    assert provenance.ok and provenance.json()["webgazer"]["version"]=="3.5.3"
+    assert page.request.get(url+"licenses/GPL-3.0.txt").ok
     expect(page.locator("#webgazerVideoFeed")).to_have_count(0)
     # Native keyboard fallback and explicit confirmation/cancel.
     page.get_by_role("button",name="Пить",exact=True).focus()
@@ -130,14 +150,21 @@ def actual_local_tracker(browser,url):
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
 if __name__=="__main__":
-    with http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Quiet,directory=str(DIST))) as server:
-        threading.Thread(target=server.serve_forever,daemon=True).start()
-        url=f"http://127.0.0.1:{server.server_port}/"
-        with sync_playwright() as pw:
-            options={"args":["--no-sandbox","--disable-dev-shm-usage","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
-            if os.environ.get("CHROMIUM_EXECUTABLE"): options["executable_path"]=os.environ["CHROMIUM_EXECUTABLE"]
-            browser=pw.chromium.launch(**options)
-            run(browser,url)
-            actual_local_tracker(browser,url)
+    with sync_playwright() as pw:
+        options={"args":["--no-sandbox","--disable-dev-shm-usage","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
+        if os.environ.get("CHROMIUM_EXECUTABLE"): options["executable_path"]=os.environ["CHROMIUM_EXECUTABLE"]
+        browser=pw.chromium.launch(**options)
+        try:
+            for prefix in ("/", "/srw/"):
+                handler=functools.partial(Quiet,directory=str(DIST),subpath=prefix)
+                with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as server:
+                    threading.Thread(target=server.serve_forever,daemon=True).start()
+                    url=f"http://127.0.0.1:{server.server_port}{prefix}"
+                    try:
+                        run(browser,url)
+                        actual_local_tracker(browser,url)
+                        print(f"deployment prefix {prefix}: passed")
+                    finally:
+                        server.shutdown()
+        finally:
             browser.close()
-        server.shutdown()

@@ -37,3 +37,6 @@ footer {font-size:.9rem;color:#b8c5d2;line-height:1.5;margin-top:15px;}
 .calibration-target {position:absolute;width:44px;height:44px;background:#fff2b0;border:9px solid #e8ad35;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 7px #3a483e;pointer-events:none;}
 @media (max-width:760px){.board{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.header{align-items:flex-start}.indicator{font-size:.75rem;white-space:normal}.action-card{min-height:105px}.confirm-row{gap:15px}.confirm-row button{font-size:1.05rem}.calibration-caption{top:12%;}}
 @media (prefers-reduced-motion:no-preference){.gaze-progress{transition:transform 80ms linear;}}
+
+footer a { color: #b9def2; text-underline-offset: 3px; }
+footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
