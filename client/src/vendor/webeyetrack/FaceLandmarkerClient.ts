@@ -23,6 +23,11 @@ export default class FaceLandmarkerClient {
       runningMode: "IMAGE",
       numFaces: 1,
     });
+    // Creating the graph alone can succeed when a browser's GL context is
+    // unusable (observed headless Firefox). Verify actual detector execution
+    // on a blank synthetic image before asking permission or reporting ready.
+    const preflight=this.faceLandmarker.detect(new ImageData(64,64));
+    if(!preflight||!Array.isArray(preflight.faceLandmarks))throw new Error('Face detector preflight failed');
   }
 
   async processFrame(frame: ImageData): Promise<FaceLandmarkerResult | null> {

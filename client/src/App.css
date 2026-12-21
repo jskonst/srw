@@ -88,3 +88,14 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
  .calibration.preview-right .calibration-debug {left:5px;transform:none;width:calc(68vw - 10px);}
  .calibration.preview-left .calibration-debug {left:auto;right:5px;transform:none;width:calc(68vw - 10px);}
 }
+.startup-status{display:flex;flex-wrap:wrap;gap:8px;color:#b9def2;font-size:.88rem;margin:5px 0;}
+.startup-status span{color:#ffd3d3;}
+.record-controls{margin:8px 0;padding:7px 10px;border:1px solid #54788a;border-radius:9px;background:#172b38;color:#eef5ff;font-size:.88rem;overflow-wrap:anywhere;}
+.record-controls summary{cursor:pointer;font-weight:650;}
+.record-controls p{margin:8px 0;color:#c3dfef;line-height:1.35;}
+.debug-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:6px 0;}
+.debug-buttons button,.debug-buttons select{border:1px solid #7391aa;background:#24384a;color:#fff;border-radius:7px;padding:7px 10px;min-height:36px;font-size:.86rem;}
+.debug-buttons label{max-width:100%;min-width:0;}
+.debug-buttons select{max-width:100%;min-width:0;}
+.recording-stop{border-color:#ef9a9d;background:#752d35;}
+@media(max-width:760px){.calibration-actions:has(.recording-stop){flex-wrap:wrap;}.calibration-actions:has(.recording-stop)~.calibration-caption{top:102px;}}

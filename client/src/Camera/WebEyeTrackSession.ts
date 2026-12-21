@@ -1,7 +1,7 @@
 import type { Point } from '../gaze/dwell';
-import type { GazeSession,Signal } from './session';
+import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode} from './session';
 import {fitAffine,applyAffine,representative,type Affine,type Pair} from '../gaze/affine';
-type Reply={type:'ready'}|{type:'point';id:number;point:Point|null;signal?:Signal}|{type:'error';message:string};
+type Reply={type:'ready'}|{type:'phase';phase:'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
 const MAX_FRAME_AGE=650;
 export class WebEyeTrackSession implements GazeSession {
  readonly rawTraining=true;
@@ -19,55 +19,76 @@ export class WebEyeTrackSession implements GazeSession {
  private pairs:Pair[]=[];
  private affine:Affine|null=null;
 
- async start(onSample:(p:Point|null,signal?:Signal)=>void,onFailure?:(message:string)=>void):Promise<boolean>{
-  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new Error('Для камеры нужен HTTPS или localhost');
-  const fail=(message:string)=>{if(!this.stopped){this.stop();onFailure?.(message);}};
+ async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>{
+  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new EngineError('camera-permission','unsupported','Для камеры нужен HTTPS или localhost');
+  if(typeof Worker==='undefined'||typeof WebAssembly==='undefined'||typeof OffscreenCanvas==='undefined')
+    throw new EngineError('worker','unsupported','Браузер не поддерживает Web Worker/WASM/OffscreenCanvas. Попробуйте обновлённый Chromium или WebGazer.');
+  let currentPhase:EnginePhase='worker';
+  const phase=(value:EnginePhase)=>{currentPhase=value;onPhase?.(value);};
+  const fail=(message:string,code:ErrorCode='unknown')=>{if(!this.stopped){this.stop();onFailure?.(message,code);}};
+  const modelFault=(code:ErrorCode='model-load')=>new EngineError(currentPhase,code,phaseText[currentPhase]+': '+
+    (code==='timeout'?'превышено время ожидания. Повторите запуск при стабильной сети.':
+     code==='asset-fetch'?'файлы модели не загрузились. Обновите страницу (Ctrl+F5), проверьте сеть.':
+     code==='graphics-context'?'нет совместимого WebGL/OffscreenCanvas в worker. Попробуйте обновлённый Chromium или WebGazer.':
+     code==='wasm-runtime'?'не запустился WASM. Попробуйте обновить браузер или WebGazer.':
+     'не удалось запустить локальный компонент. Попробуйте обновить браузер или WebGazer.'));
   try {
+   phase('worker');
    const worker = new Worker(new URL('./WebEyeTrack.worker.ts',import.meta.url));
    this.worker=worker;
    await new Promise<void>((resolve,reject)=>{
-    const timer=window.setTimeout(()=>reject(new Error('Модели WebEyeTrack не загрузились вовремя')),60000);
-    this.cancelInit=()=>{clearTimeout(timer);resolve();};
+    let timer:number=0;
+    const watchdog=()=>{clearTimeout(timer);timer=window.setTimeout(()=>reject(modelFault('timeout')),90000);};
+    watchdog();this.cancelInit=()=>{clearTimeout(timer);resolve();};
     worker.onmessage=(event:MessageEvent<Reply>)=>{
      if(this.stopped)return;
      const m=event.data;
-     if(m.type==='ready'){this.ready=true;clearTimeout(timer);this.cancelInit=null;resolve();}
-     else if(m.type==='error'){clearTimeout(timer);reject(new Error(m.message));}
+     if(m.type==='phase'){phase(m.phase);watchdog();}
+     else if(m.type==='ready'){this.ready=true;clearTimeout(timer);this.cancelInit=null;resolve();}
+     else if(m.type==='error'){clearTimeout(timer);if(m.phase)phase(m.phase);reject(modelFault(m.code??'model-load'));}
     };
-    worker.onerror=()=>{clearTimeout(timer);reject(new Error('Ошибка запуска локального WebEyeTrack'));};
+    worker.onerror=()=>{clearTimeout(timer);reject(modelFault('worker'));};
     worker.postMessage({type:'init',assetBase:new URL('./vendor/webeyetrack/',document.baseURI).href});
    });
    if(this.stopped)return false;
    if(!this.ready)throw new Error('Модели WebEyeTrack недоступны');
-   worker.onerror=()=>fail('Ошибка WebEyeTrack. Можно выбрать другой движок.');
-   worker.onmessage=(event:MessageEvent<Reply>)=>{if(event.data.type==='error')fail(event.data.message);};
-   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+   worker.onerror=()=>fail('Ошибка WebEyeTrack. Можно выбрать другой движок.','worker');
+   worker.onmessage=(event:MessageEvent<Reply>)=>{if(event.data.type==='error')fail('Ошибка локального WebEyeTrack',event.data.code??'worker');};
+   phase('camera-permission');
+   let stream:MediaStream;
+   try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});}
+   catch(e){const code=cameraError(e);throw new EngineError('camera-permission',code,code==='permission-denied'?'Нет разрешения на камеру. Проверьте значок камеры в браузере.':code==='camera-not-found'?'Веб-камера не найдена.':code==='camera-busy'?'Камера занята другим приложением.':'Не удалось получить видеопоток. Повторите запуск.');}
    if(this.stopped){stream.getTracks().forEach(t=>t.stop());return false;}
    this.stream=stream;
    const video=document.createElement('video');video.id='webeyetrackVideoFeed';video.hidden=true;
    video.muted=true;video.playsInline=true;video.srcObject=stream;this.video=video;
-   document.body.appendChild(video);await video.play();
+   phase('video');document.body.appendChild(video);
+   let videoTimer=0;
+   try{await Promise.race([video.play(),new Promise<void>((_,reject)=>{videoTimer=window.setTimeout(()=>reject(new Error('video timeout')),15000);})]);}
+   catch{throw new EngineError('video','video-play','Не удалось воспроизвести камеру. Повторите запуск.');}
+   finally{clearTimeout(videoTimer);}
    if(this.stopped)return false;
    const canvas=document.createElement('canvas');this.canvas=canvas;
    const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw new Error('Canvas недоступен');
-   stream.getVideoTracks().forEach(t=>t.addEventListener('ended',()=>fail('Видеопоток остановлен'),{once:true}));
-   worker.onerror=()=>fail('Ошибка WebEyeTrack. Можно выбрать другой движок.');
+   stream.getVideoTracks().forEach(t=>t.addEventListener('ended',()=>fail('Видеопоток остановлен','stream-ended'),{once:true}));
+   worker.onerror=()=>fail('Ошибка WebEyeTrack. Можно выбрать другой движок.','worker');
    worker.onmessage=(event:MessageEvent<Reply>)=>{
     if(this.stopped)return;
     const m=event.data;
-    if(m.type==='error'){fail(m.message);return;}
+    if(m.type==='error'){fail(m.code==='graphics-context'?'Браузер потерял графический контекст WebEyeTrack. Проверьте аппаратное ускорение/WebGL или попробуйте другой браузер.':'WebEyeTrack не может стабильно обработать кадры. Камера остановлена.',m.code??'worker');return;}
     if(m.type!=='point'||this.busy?.id!==m.id)return;
+    if(currentPhase==='ready')phase('tracking');
     const age=performance.now()-this.busy.time;this.busy=null;
-    if(age>MAX_FRAME_AGE){onSample(null,'stale');return;}
-    if(!m.point){onSample(null,m.signal??'no-estimate');return;}
+    if(age>MAX_FRAME_AGE){onSample(null,'stale',age);return;}
+    if(!m.point){onSample(null,m.signal??'no-estimate',age,m.code);return;}
     const raw={x:m.point.x+.5,y:m.point.y+.5};
-    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate');return;}
+    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate',age);return;}
     const p=this.affine?applyAffine(this.affine,raw):raw;
-    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate');
+    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate',age);
    };
    const loop=()=>{
     if(this.stopped)return;
-    if(this.busy&&performance.now()-this.busy.time>15000){fail('WebEyeTrack перестал отвечать');return;}
+    if(this.busy&&performance.now()-this.busy.time>15000){fail('WebEyeTrack перестал отвечать','timeout');return;}
     if(!this.busy&&video.readyState>=2&&video.currentTime!==this.lastVideoTime&&video.videoWidth>0){
      this.lastVideoTime=video.currentTime;
      if(canvas.width!==video.videoWidth||canvas.height!==video.videoHeight){canvas.width=video.videoWidth;canvas.height=video.videoHeight;}
@@ -75,11 +96,11 @@ export class WebEyeTrackSession implements GazeSession {
       ctx.drawImage(video,0,0);const frame=ctx.getImageData(0,0,canvas.width,canvas.height);
       const id=++this.serial;this.busy={id,time:performance.now()};
       worker.postMessage({type:'frame',id,frame,timestamp:performance.now()},[frame.data.buffer]);
-     }catch{fail('Не удалось обработать кадр');return;}
+     }catch{fail('Не удалось обработать кадр','frame');return;}
     }
     this.raf=requestAnimationFrame(loop);
    };
-   this.raf=requestAnimationFrame(loop);return true;
+   phase('ready');this.raf=requestAnimationFrame(loop);return true;
   }catch(e){if(this.stopped)return false;this.stop();throw e;}
  }
  getStream(){return this.stream;}

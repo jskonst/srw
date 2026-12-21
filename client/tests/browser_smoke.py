@@ -1,5 +1,6 @@
 """Production build smoke. Mocked gaze exercises timing, not human eye accuracy."""
 import functools
+import json
 import http.server
 import os
 from pathlib import Path
@@ -56,6 +57,34 @@ def move_to(page, selector):
     box=page.locator(selector).bounding_box()
     page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
 
+def toggle_debug(page, opened):
+    details=page.locator(".record-controls")
+    if (details.get_attribute("open") is not None)!=opened:
+        details.locator("summary").click()
+
+def start_log(page):
+    toggle_debug(page,True)
+    expect(page.locator(".record-controls")).to_contain_text("персональные координаты")
+    expect(page.get_by_role("button",name="Скачать JSON")).to_be_disabled()
+    page.get_by_role("button",name="Начать запись").click()
+    toggle_debug(page,False)
+
+def stop_download_log(page):
+    toggle_debug(page,True)
+    page.get_by_role("button",name="Остановить запись").click()
+    with page.expect_download() as downloaded:
+        page.get_by_role("button",name="Скачать JSON").click()
+    data=json.loads(Path(downloaded.value.path()).read_text())
+    assert data["schema"]=="srw-gaze-diagnostic-v1"
+    assert data["status"]["active"] is False
+    assert data["events"] and all(e["tMs"]>=0 for e in data["events"])
+    assert [e["tMs"] for e in data["events"]]==sorted(e["tMs"] for e in data["events"])
+    # No selected card IDs/text, photo, audio, face features, absolute time, raw UA/device labels.
+    for e in data["events"]:
+        assert not any(k in e for k in ("video","audio","image","landmarks","speech","request","card","text","timestamp","userAgent","deviceId"))
+    assert "userAgent" not in data["capabilities"]
+    return data
+
 def run(browser, url):
     context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
     page=context.new_page()
@@ -102,6 +131,7 @@ def run(browser, url):
     expect(page.locator(".indicator")).to_have_text("Ручной режим")
     # Calibrate with a mocked gaze predictor, but a real synthetic MediaStream.
     page.route("**/vendor/webgazer/webgazer.js",lambda route:route.fulfill(body=MOCK_SCRIPT,content_type="text/javascript"))
+    start_log(page)
     page.get_by_role("button",name="Включить камеру").click()
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
     expect(page.locator(".camera-preview")).to_have_count(0)
@@ -147,7 +177,25 @@ def run(browser, url):
             if not label.count() or f"{i+1}/13" not in label.inner_text():break
     expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
     assert page.evaluate("window.mockRecords")==45, page.evaluate("window.mockRecords")
+    # Raw display toggle affects only the shown cursor; control remains filtered.
+    toggle_debug(page,True)
+    page.get_by_label("Показывать сырой курсор (не меняет фильтр выбора)").check()
+    toggle_debug(page,False)
+    page.evaluate("window.mockPoint({x:500,y:400})")
+    page.clock.run_for(240)
+    assert abs(float(page.locator(".cursor").evaluate("e=>parseFloat(e.style.left)"))-500)<1
+    toggle_debug(page,True)
+    page.get_by_label("Показывать сырой курсор (не меняет фильтр выбора)").uncheck()
+    toggle_debug(page,False)
     page.get_by_role("button",name="Включить взгляд").click()
+    page.evaluate("window.mockPoint({x:500,y:400})")
+    page.clock.run_for(480)
+    page.evaluate("window.mockPoint({x:900,y:400})")
+    page.clock.run_for(120)
+    assert float(page.locator(".cursor").evaluate("e=>parseFloat(e.style.left)"))<650
+    page.evaluate("window.mockPoint(null)")
+    page.clock.run_for(240)
+    expect(page.locator(".cursor")).to_have_count(0)
     expect(page.locator(".indicator")).to_have_text("Взгляд активен")
     # Stop releases all media tracks, including stream owned by external tracker.
     page.keyboard.press("Escape")
@@ -155,6 +203,16 @@ def run(browser, url):
     assert page.evaluate("window.mockStopped && window.mockTrack.readyState==='ended'")
     expect(page.locator(".camera-preview")).to_have_count(0)
     expect(page.locator(".cursor")).to_have_count(0)
+    page.get_by_role("combobox",name="Движок взгляда").select_option("webeyetrack")
+    data=stop_download_log(page)
+    events=data["events"]
+    assert any(e["kind"]=="switch" and e["to"]=="webeyetrack" for e in events)
+    assert any(e["kind"]=="sample" and e["raw"] is None for e in events)
+    assert any(e["kind"]=="sample" and e["raw"]!=e["filtered"] and e["filtered"] is not None for e in events)
+    assert len({e["index"] for e in events if e["kind"]=="validation"})==4
+    assert {e["index"] for e in events if e["kind"]=="target"}==set(range(1,14))
+    page.get_by_role("button",name="Удалить запись").click()
+    expect(page.get_by_role("button",name="Скачать JSON")).to_be_disabled()
     assert not errors, errors
     assert not outside, outside
     context.close()
@@ -200,7 +258,7 @@ def actual_local_tracker(browser,url):
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
 
-EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',message:'test init error'}:{type:'ready'}}),10);\n      }else if(m.type==='frame'){\n       self.lastId=m.id;const point=window.eyePoint;\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point}}),20);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
+EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='frame'){\n       self.lastId=m.id;const point=window.eyePoint;\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point}}),20);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
 
 def set_eye_point(page, selector):
     box=page.locator(selector).bounding_box()
@@ -239,6 +297,8 @@ def run_webeye_mock(browser,url):
     page.clock.run_for(200)
     expect(page.locator(".indicator")).to_have_text("Ручной режим")
     assert page.evaluate("eyeWorkers[1].terminated")
+    expect(page.locator(".startup-status")).to_contain_text("MediaPipe/WASM")
+    expect(page.locator(".startup-status")).to_contain_text("model-load")
     page.evaluate("window.failEyeInit=false")
     page.get_by_role("button",name="Включить камеру").click()
     page.clock.run_for(300)
@@ -292,6 +352,7 @@ def actual_webeye_tracker(browser,url):
         else: outside.append(route.request.url); route.abort()
     page.route("**/*",route_local)
     page.goto(url)
+    start_log(page)
     select=page.get_by_role("combobox",name="Движок взгляда")
     select.select_option("webeyetrack")
     page.get_by_role("button",name="Включить камеру").click()
@@ -319,6 +380,10 @@ def actual_webeye_tracker(browser,url):
     select.select_option("webeyetrack")
     assert page.evaluate("baselineTrack.readyState")== "ended"
     expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    data=stop_download_log(page)
+    phases={e["phase"] for e in data["events"] if e["kind"]=="state" and e["engine"]=="webeyetrack" and "phase" in e}
+    assert {"worker","wasm","cnn","warmup","camera-permission","video","ready"}.issubset(phases),phases
+    assert any(e["kind"]=="sample" and e["engine"]=="webeyetrack" and "latencyMs" in e for e in data["events"])
     assert not errors, errors
     assert not outside, outside
     context.close()

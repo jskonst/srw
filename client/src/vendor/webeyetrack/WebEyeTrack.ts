@@ -46,9 +46,11 @@ export default class WebEyeTrack {
     this.kalmanFilter = new KalmanFilter2D();
   }
 
-  async initialize(): Promise<void> {
+  async initialize(onPhase?: (phase: string)=>void): Promise<void> {
+    onPhase?.("wasm");
     await this.faceLandmarkerClient.initialize();
-    await this.blazeGaze.loadModel();
+    onPhase?.("cnn");
+    await this.blazeGaze.loadModel(onPhase);
     this.loaded = true;
   }
 
