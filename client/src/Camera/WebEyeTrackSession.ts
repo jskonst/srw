@@ -1,8 +1,8 @@
 import type {EyeDebug} from '../gaze/eyeOpening';
 import type { Point } from '../gaze/dwell';
-import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode,type FrameTiming} from './session';
+import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode,type FrameTiming,type ModelProvider} from './session';
 import {fitAffine,applyAffine,representative,type Affine,type Pair} from '../gaze/affine';
-type Reply={type:'ready'}|{type:'phase';phase:'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
+type Reply={type:'ready';provider?:ModelProvider}|{type:'phase';phase:'backend'|'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
 const MAX_FRAME_AGE=650;
 export class WebEyeTrackSession implements GazeSession {
  readonly rawTraining=true;
@@ -22,7 +22,7 @@ export class WebEyeTrackSession implements GazeSession {
  private pairs:Pair[]=[];
  private affine:Affine|null=null;
 
- async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>{
+ async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming,visualOnly?:Point)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void,onProvider?:(provider:ModelProvider)=>void):Promise<boolean>{
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new EngineError('camera-permission','unsupported','Для камеры нужен HTTPS или localhost');
   if(typeof Worker==='undefined'||typeof WebAssembly==='undefined'||typeof OffscreenCanvas==='undefined')
     throw new EngineError('worker','unsupported','Браузер не поддерживает Web Worker/WASM/OffscreenCanvas. Попробуйте обновлённый Chromium или WebGazer.');
@@ -37,22 +37,35 @@ export class WebEyeTrackSession implements GazeSession {
      'не удалось запустить локальный компонент. Попробуйте обновить браузер или WebGazer.'));
   try {
    phase('worker');
-   const worker = new Worker(new URL('./WebEyeTrack.worker.ts',import.meta.url));
-   this.worker=worker;
-   await new Promise<void>((resolve,reject)=>{
-    let timer:number=0;
-    const watchdog=()=>{clearTimeout(timer);timer=window.setTimeout(()=>reject(modelFault('timeout')),90000);};
-    watchdog();this.cancelInit=()=>{clearTimeout(timer);resolve();};
-    worker.onmessage=(event:MessageEvent<Reply>)=>{
-     if(this.stopped)return;
-     const m=event.data;
-     if(m.type==='phase'){phase(m.phase);watchdog();}
-     else if(m.type==='ready'){this.ready=true;clearTimeout(timer);this.cancelInit=null;resolve();}
-     else if(m.type==='error'){clearTimeout(timer);if(m.phase)phase(m.phase);reject(modelFault(m.code??'model-load'));}
-    };
-    worker.onerror=()=>{clearTimeout(timer);reject(modelFault('worker'));};
-    worker.postMessage({type:'init',assetBase:new URL('./vendor/webeyetrack/',document.baseURI).href});
-   });
+   const initializeWorker=async(forceCpu=false)=>{
+    const worker=new Worker(new URL('./WebEyeTrack.worker.ts',import.meta.url));
+    this.worker=worker;
+    await new Promise<void>((resolve,reject)=>{
+     let timer=0;
+     const watchdog=()=>{clearTimeout(timer);timer=window.setTimeout(()=>reject(modelFault('timeout')),currentPhase==='backend'?15000:90000);};
+     watchdog();this.cancelInit=()=>{clearTimeout(timer);resolve();};
+     worker.onmessage=(event:MessageEvent<Reply>)=>{
+      if(this.stopped||this.worker!==worker)return;
+      const m=event.data;
+      if(m.type==='phase'){phase(m.phase);watchdog();}
+      else if(m.type==='ready'){this.ready=true;if(m.provider)onProvider?.(m.provider);clearTimeout(timer);this.cancelInit=null;resolve();}
+      else if(m.type==='error'){clearTimeout(timer);if(m.phase)phase(m.phase);reject(modelFault(m.code??'model-load'));}
+     };
+     worker.onerror=()=>{clearTimeout(timer);reject(modelFault('worker'));};
+     worker.postMessage({type:'init',assetBase:new URL('./vendor/webeyetrack/',document.baseURI).href,forceCpu});
+    });
+    return worker;
+   };
+   let worker:Worker;
+   try{worker=await initializeWorker();}
+   catch(error){
+    if(this.stopped)return false;
+    if((currentPhase as EnginePhase)!=='backend')throw error;
+    // Some WASM load errors leave the TF.js engine pending indefinitely.
+    // Terminate it and initialize the CPU backend in an isolated fresh worker.
+    this.worker?.terminate();this.cancelInit=null;this.ready=false;
+    phase('worker');worker=await initializeWorker(true);
+   }
    if(this.stopped)return false;
    if(!this.ready)throw new Error('Модели WebEyeTrack недоступны');
    worker.onerror=()=>fail('Ошибка WebEyeTrack. Можно выбрать другой движок.','worker');
@@ -83,12 +96,15 @@ export class WebEyeTrackSession implements GazeSession {
     if(currentPhase==='ready')phase('tracking');
     const age=performance.now()-this.busy.time;this.busy=null;
     if(m.id<=this.ignoreThrough)return;
-    if(age>MAX_FRAME_AGE){onSample(null,'stale',age,undefined,undefined,m.timing);return;}
-    if(!m.point||!this.eyeSetupStarted||m.eyes?.status!=='open'||!m.eyes.ready){onSample(null,m.point?'eye-setup':m.signal??'no-estimate',age,m.code,m.eyes,m.timing);return;}
+    if(!m.point||!this.eyeSetupStarted||m.eyes?.status!=='open'||!m.eyes.ready){onSample(null,age>MAX_FRAME_AGE?'stale':m.point?'eye-setup':m.signal??'no-estimate',age,m.code,age>MAX_FRAME_AGE?undefined:m.eyes,m.timing);return;}
     const raw={x:m.point.x+.5,y:m.point.y+.5};
     if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate',age,undefined,m.eyes,m.timing);return;}
     const p=this.affine?applyAffine(this.affine,raw):raw;
-    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate',age,undefined,m.eyes,m.timing);
+    const screen={x:p.x*innerWidth,y:p.y*innerHeight};
+    if(!Number.isFinite(screen.x)||!Number.isFinite(screen.y)){onSample(null,'no-estimate',age,undefined,m.eyes,m.timing);return;}
+    // This extra parameter is visual feedback only: never a training or dwell sample.
+    if(age>MAX_FRAME_AGE){onSample(null,'stale',age,undefined,undefined,m.timing,screen);return;}
+    onSample(screen,'estimate',age,undefined,m.eyes,m.timing);
    };
    const loop=()=>{
     if(this.stopped)return;

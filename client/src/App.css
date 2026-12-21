@@ -99,3 +99,7 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 .debug-buttons select{max-width:100%;min-width:0;}
 .recording-stop{border-color:#ef9a9d;background:#752d35;}
 @media(max-width:760px){.calibration-actions:has(.recording-stop){flex-wrap:wrap;}.calibration-actions:has(.recording-stop)~.calibration-caption{top:102px;}}
+/* Diagnostic ring has no hit target, never a selectable cursor. */
+.cursor.diagnostic-cursor {z-index:181;width:48px;height:48px;border:4px dashed #ffbf42;color:#ffbf42;box-shadow:0 0 0 2px #17191c,0 0 12px #ffbf42;pointer-events:none;}
+.visual-offscreen {position:fixed;z-index:181;left:50%;top:13%;transform:translateX(-50%);max-width:90vw;padding:8px 12px;background:#172b38;color:#7ee8ff;border:2px solid #7ee8ff;border-radius:8px;text-align:center;font-size:.85rem;pointer-events:none;}
+.visual-offscreen.stale {color:#ffdb91;border:2px dashed #ffbf42;background:#39280f;}

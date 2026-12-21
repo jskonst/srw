@@ -20,6 +20,7 @@ jobs:
           cache-dependency-path: client/package-lock.json
       - run: npm ci
       - run: npm test
+      - run: node scripts/benchmark-webeye.mjs
       - run: npm run build
       - run: test -s dist/vendor/webgazer/webgazer.js && test -s dist/vendor/webgazer/mediapipe/face_mesh/face_mesh_solution_wasm_bin.wasm && test -s dist/licenses/GPL-3.0.txt
       - name: Bundle and verify exact source archives (also on PRs)

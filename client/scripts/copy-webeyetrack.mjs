@@ -32,12 +32,17 @@ for(const [to,from,expected] of assets){
 }
 const runtime=resolve(client,'node_modules/@mediapipe/tasks-vision');
 cpSync(resolve(runtime,'wasm'),resolve(target,'wasm'),{recursive:true});
+const tfWasm=resolve(client,'node_modules/@tensorflow/tfjs-backend-wasm');
+const tfWasmPkg=JSON.parse(readFileSync(resolve(tfWasm,'package.json'),'utf8'));
+const tfWasmFiles=['tfjs-backend-wasm.wasm','tfjs-backend-wasm-simd.wasm','tfjs-backend-wasm-threaded-simd.wasm'];
+mkdirSync(resolve(target,'tfjs-wasm'),{recursive:true});
+for(const f of tfWasmFiles)cpSync(resolve(tfWasm,'dist',f),resolve(target,'tfjs-wasm',f));
 const license=resolve(client,'src/vendor/webeyetrack/LICENSE');
 if(existsSync(license))cpSync(license,resolve(target,'LICENSE'));
 const pkg=JSON.parse(readFileSync(resolve(runtime,'package.json'),'utf8'));
 // Preserve notices of all runtime dependencies used by the bundled worker.
 const lock=JSON.parse(readFileSync(resolve(client,'package-lock.json'),'utf8'));
-const notices=[], seen=new Set(), queue=['@mediapipe/tasks-vision','@tensorflow/tfjs','ml-matrix'].map(n=>'node_modules/'+n);
+const notices=[], seen=new Set(), queue=['@mediapipe/tasks-vision','@tensorflow/tfjs','@tensorflow/tfjs-backend-wasm','ml-matrix'].map(n=>'node_modules/'+n);
 function locate(from,name){
  let path=from;
  while(path){
@@ -61,7 +66,7 @@ while(queue.length){
 }
 writeFileSync(resolve(target,'runtime-notices.json'),JSON.stringify(notices,null,2)+'\n');
 const provenance={
-  upstream:'https://github.com/RedForestAI/WebEyeTrack',commit,license:'MIT',mediapipeVersion:pkg.version,assets:assets.map(([path,from,sha256])=>({path,url:raw+from,sha256}))
+  upstream:'https://github.com/RedForestAI/WebEyeTrack',commit,license:'MIT',mediapipeVersion:pkg.version,tfjsWasm:{version:tfWasmPkg.version,commit:'5f8c90682cb59baff9b948028371dbbc85119243',integrity:lock.packages['node_modules/@tensorflow/tfjs-backend-wasm'].integrity,assets:tfWasmFiles.map(name=>({path:'tfjs-wasm/'+name,sha256:sha(readFileSync(resolve(target,'tfjs-wasm',name)))}))},assets:assets.map(([path,from,sha256])=>({path,url:raw+from,sha256}))
 };
 writeFileSync(resolve(target,'provenance.json'),JSON.stringify(provenance,null,2)+'\n');
 const manifestPath=resolve(client,'public/licenses/build-source.json');

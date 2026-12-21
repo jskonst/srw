@@ -49,12 +49,22 @@ export default class WebEyeTrack {
     this.kalmanFilter = new KalmanFilter2D();
   }
 
-  async initialize(onPhase?: (phase: string)=>void): Promise<void> {
+  async initialize(onPhase?: (phase: string)=>void): Promise<{warmupMs:number;fallback:boolean}> {
     onPhase?.("wasm");
     await this.faceLandmarkerClient.initialize();
     onPhase?.("cnn");
-    await this.blazeGaze.loadModel(onPhase);
+    let warmupMs:number;
+    let fallback=false;
+    try{warmupMs=await this.blazeGaze.loadModel(onPhase);}
+    catch(error){
+      if(tf.getBackend()!=="wasm")throw error;
+      this.blazeGaze.dispose();
+      await tf.setBackend("cpu");await tf.ready();
+      fallback=true;onPhase?.("cnn");
+      warmupMs=await this.blazeGaze.loadModel(onPhase);
+    }
     this.loaded = true;
+    return {warmupMs,fallback};
   }
 
   computeFaceOrigin3D(frame: ImageData, normFaceLandmarks: Point[], faceLandmarks: Point[], faceRT: Matrix): number[] {
@@ -208,7 +218,9 @@ export default class WebEyeTrack {
     tf.dispose(predNormPog);
 
     // Apply Kalman filter to smooth the gaze point
-    const kalmanOutput = this.kalmanFilter.step(normPog[0]);
+    const finite=normPog[0]?.length===2&&normPog[0].every(Number.isFinite);
+    const kalmanOutput=finite?this.kalmanFilter.step(normPog[0]):[];
+    if(!finite)this.kalmanFilter=new KalmanFilter2D();
     const tic5 = performance.now();
 
     // Do not clamp out-of-viewport predictions: SRW rejects them for dwell/validation.
