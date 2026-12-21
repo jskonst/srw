@@ -122,3 +122,11 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 .research-cursor.right{color:#8ef5a5;border-radius:12px;transform:translate(-50%,-50%) rotate(12deg);}
 .research-cursor.fused{color:#ddd3ff;width:63px;height:63px;border:3px dotted currentColor;align-items:flex-end;}
 @media(max-width:760px){.calibration-actions:has(button:nth-child(4)){flex-wrap:wrap;}.calibration-actions:has(button:nth-child(4))~.calibration-caption{top:102px;}}
+.selection-guide{font-size:.9rem;color:#c3dfef;margin:8px 0;}
+.practice-start{border-color:#b9a2ff!important;background:#3a315b!important;}
+.practice-banner{display:flex;flex-direction:column;gap:6px;padding:12px;margin:9px 0;border:2px solid #b9a2ff;border-radius:10px;background:#302749;color:#f0e9ff;}
+.practice-board .action-card:not([data-gaze-id="pause"]){background:#333d59;border-color:#9383ce;}
+@media(max-width:760px){.toolbar>.selection-mode{flex:1 1 100%;width:100%;min-width:0;}.toolbar>.selection-mode select{flex:1 1 0;width:0;min-width:0;}}
+/* Keep the active desktop targets, including Pause, on-screen. The preview
+   is automatically hidden on activation; reopening it pauses selection. */
+@media(min-width:761px){.camera-selecting .board{gap:10px;}.camera-selecting .board .action-card{min-height:clamp(95px,15vh,155px);}.camera-selecting .board .card-icon{font-size:clamp(1.8rem,3.8vw,3rem);}}

@@ -24,9 +24,12 @@ const CARDS: Card[] = [
   {id:'help',label:'Помощь',phrase:'Мне нужна помощь',icon:'✋'},
   {id:'pause',label:'Пауза',phrase:'',icon:'Ⅱ'},
 ];
+const PRACTICE_CARDS:Card[]=[...Array.from({length:7},(_,i)=>({id:'practice-'+(i+1),label:'Цель '+(i+1),phrase:'',icon:String(i+1)})),CARDS.find(c=>c.id==='pause')!];
 const CONFIRM:Card={id:'confirm',label:'Подтвердить',phrase:'',icon:'✓'};
 const CANCEL:Card={id:'cancel',label:'Отменить',phrase:'',icon:'✕'};
-type Mode = 'manual' | 'mouse' | 'starting' | 'camera-ready' | 'calibrating' | 'camera-paused' | 'gaze';
+type Mode = 'manual' | 'mouse' | 'starting' | 'camera-ready' | 'calibrating' | 'camera-paused' | 'gaze' | 'gaze-practice';
+type SelectionMode='confirm'|'direct';
+const isCameraSelection=(m:Mode)=>m==='gaze'||m==='gaze-practice';
 type Payload<T=DiagnosticEvent> = T extends DiagnosticEvent ? Omit<T,'engine'|'mode'> : never;
 
 function classify(point:Point|null): Hit {
@@ -78,6 +81,12 @@ export default function Root() {
   const [pending,setPending]=useState<Card|null>(null);
   const pendingRef=useRef<Card|null>(null);
   const [request,setRequest]=useState('');
+  const [selectionMode,setSelectionMode]=useState<SelectionMode>('confirm');
+  const selectionModeRef=useRef<SelectionMode>('confirm');
+  const [practiceEligible,setPracticeEligible]=useState(false);
+  const practiceEligibleRef=useRef(false);
+  const [practiceCount,setPracticeCount]=useState(0);
+  const [practiceLast,setPracticeLast]=useState('');
   const [hold,setHold]=useState(1500);
   const holdRef=useRef(1500);
   const [dwell,setDwell]=useState<DwellResult>({target:null,progress:0,activation:null,locked:true});
@@ -109,7 +118,7 @@ export default function Root() {
   const [phaseElapsed,setPhaseElapsed]=useState(0);
   const [phaseError,setPhaseError]=useState<ErrorCode|null>(null);
   const log=(event:Payload,now=performance.now())=>recorder.current.add(now,{engine:trackerRef.current,mode:modeRef.current,...event} as DiagnosticEvent);
-  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,calibrationProfile:calProfileRef.current,binocularExperiment:experimentRef.current,width:innerWidth,height:innerHeight});
+  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,calibrationProfile:calProfileRef.current,binocularExperiment:experimentRef.current,selectionMode:selectionModeRef.current,width:innerWidth,height:innerHeight});
   const logTarget=(c:Calibration)=>{
     if(c.index>=TARGETS.length)return;
     const [x,y]=TARGETS[c.index];
@@ -171,7 +180,7 @@ export default function Root() {
 
   const updateMode=(next:Mode)=>{const previous=modeRef.current;modeRef.current=next;setMode(next);if(previous!==next)log({kind:'state',previous,phase:phaseRef.current});};
   const setChoice=(next:Card|null)=>{pendingRef.current=next;setPending(next);};
-  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);setAccuracy('');setResearchMetrics([]);};
+  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);practiceEligibleRef.current=false;setPracticeEligible(false);setPracticeCount(0);setPracticeLast('');setAccuracy('');setResearchMetrics([]);};
   const resetDwell=()=>{setDwell(engine.current.reset());smoother.current.reset();setCursor(null);clearDiagnosticCursor();setResearchFrame(null);};
   const stop=(reason='Камера выключена. Выбор возможен вручную.',preserveError=false)=>{
     camera.current?.stop(); camera.current=null; calibration.current=null;experimentRef.current=false;setExperiment(false);setShowResearch(false);setResearchFrame(null);setResearchState('collecting');setResearchMetrics([]);
@@ -188,30 +197,47 @@ export default function Root() {
     else updateMode('manual');
     setMessage(reason);
   };
-  const activate=(id:string)=>{
-    if (id==='pause'){pause();return;}
+  const publishPhrase=(phrase:string,confirmed:boolean)=>{
+    setRequest(phrase);setVoiceMessage('');
+    // Speech is local only and only if explicitly enabled.
+    if(autoVoiceRef.current && !speakLocally(phrase))setVoiceMessage('Локальный русский голос недоступен. Сообщение остаётся на экране.');
+    setChoice(null);resetDwell();
+    setMessage((confirmed?'Сообщение подтверждено':'Сообщение выбрано сразу')+' и показано на экране. Для нового выбора посмотрите на нейтральную полосу.');
+  };
+  const activate=(id:string,fromDwell=false)=>{
+    if(id==='pause'){pause();return;}
+    const current=modeRef.current;
+    // Practice is deliberately separate from messages and speech; even a
+    // stray real card ID/confirmation can never publish a phrase here.
+    if(current==='gaze-practice'){
+      if(!fromDwell||!practiceEligibleRef.current)return;
+      const card=PRACTICE_CARDS.find(c=>c.id===id&&id.startsWith('practice-'));
+      if(card){setPracticeCount(n=>n+1);setPracticeLast(card.label);resetDwell();setMessage('Только тренировка: цель засчитана. Посмотрите на нейтральную полосу для нового выбора.');}
+      return;
+    }
+    if(fromDwell&&current==='gaze'&&!calibratedRef.current)return;
     if(pendingRef.current){
-      if(id==='confirm'){
-        const phrase=pendingRef.current.phrase;
-        setRequest(phrase);setVoiceMessage('');
-        if(autoVoiceRef.current && !speakLocally(phrase))setVoiceMessage('Локальный русский голос недоступен. Сообщение остаётся на экране.');
-        setChoice(null); resetDwell();setMessage('Сообщение подтверждено и показано на экране.');
-      }else if(id==='cancel'){setChoice(null);resetDwell();setMessage('Выбор отменён.');}
+      if(id==='confirm'){publishPhrase(pendingRef.current.phrase,true);}
+      else if(id==='cancel'){setChoice(null);resetDwell();setMessage('Выбор отменён.');}
       return;
     }
     const card=CARDS.find(c=>c.id===id);
-    if(card){setChoice(card);resetDwell();setMessage('Проверьте выбранное сообщение. Подтвердите или отмените.');}
+    if(card){
+      if(selectionModeRef.current==='direct')publishPhrase(card.phrase,false);
+      else{setChoice(card);resetDwell();setMessage('Проверьте выбранное сообщение. Подтвердите или отмените.');}
+    }
   };
   const activateRef=useRef(activate);activateRef.current=activate;
   function feed(point:Point|null,raw:Point|null=point,display:Point|null=point) {
     const current=modeRef.current;
-    if(current!=='gaze' && current!=='mouse')return;
+    if(!isCameraSelection(current)&&current!=='mouse')return;
+    if(current==='gaze'&&!calibratedRef.current||current==='gaze-practice'&&!practiceEligibleRef.current)return;
     if(document.hidden){stop('Вкладка скрыта — камера выключена.');return;}
     setCursor(validPoint(display,innerWidth,innerHeight)?display:null);
     const hit=guardedHit(point,raw,innerWidth,innerHeight,classify);
     const result=engine.current.feed(hit,performance.now(),holdRef.current);
     setDwell(result);
-    if(result.activation)activateRef.current(result.activation);
+    if(result.activation)activateRef.current(result.activation,true);
   }
   const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate',latencyMs?:number,errorCode?:ErrorCode,eyeDebug?:EyeDebug,timing?:FrameTiming,visualOnly?:Point,research?:ResearchFrame)=>{
     const now=performance.now();
@@ -240,7 +266,7 @@ export default function Root() {
       ...(research.leftWeight!==undefined?{leftWeight:Math.round(research.leftWeight*1000)/1000,disagreementLimit:Math.round((research.disagreementLimit??0)*1000)/1000}:{})}}:{})},now);
     // Always show a real current estimate in setup/calibration, explicitly
     // uncalibrated. Never invent or clamp a point when no estimate exists.
-    if(modeRef.current!=='gaze'&&modeRef.current!=='mouse')setCursor(display);
+    if(!isCameraSelection(modeRef.current)&&modeRef.current!=='mouse')setCursor(display);
     if(modeRef.current==='calibrating' && calibration.current){
       const c=calibration.current;
       const session=camera.current;
@@ -263,17 +289,19 @@ export default function Root() {
         calibration.current=null;smoother.current.reset();
         if(result==='passed'){
           calibratedRef.current=true;setCalibrated(true);
-          updateMode('camera-paused');setAccuracy(c.summary());setMessage('Проверка 4 точек пройдена. Для начала выбора включите управление взглядом.');
+          updateMode('camera-paused');setAccuracy(c.summary());setMessage('Проверка 4/4 пройдена. Выберите режим выбора, затем нажмите «Включить взгляд».');
         }else{
           invalidate();setAccuracy(c.summary());updateMode('camera-paused');
+          const finished=c.index===TARGETS.length&&c.metrics.length===4;
+          if(finished){practiceEligibleRef.current=true;setPracticeEligible(true);}
           const detail=c.index>=TARGETS.length?'Проверка четырёх точек не пройдена: ошибка слишком велика.':
             'Точка '+(c.index+1)+'/13: '+c.samples.length+'/'+c.config.requiredSamples+' измерений'+
             (c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(monitor.current.snapshot(now).signal);
-          setMessage(c.failure||('Калибровка не пройдена. '+detail+' Поправьте свет и положение камеры; повторите.'));
+          setMessage(c.failure||('Калибровка не пройдена. '+detail+(finished?' Можно проверить удержание в тренировке без сообщений или повторить калибровку.':' Поправьте свет и положение камеры; повторите.')));
         }
         if(c.experiment){setResearchMetrics([...c.researchMetrics]);if(result==='failed'&&c.index<TRAIN.length)session?.cancelExperiment?.();}
       }
-    }else if(modeRef.current==='gaze')feed(filtered,valid?point:null,display);
+    }else if(isCameraSelection(modeRef.current))feed(filtered,valid?point:null,display);
   };
   const receiveRef=useRef(receive);receiveRef.current=receive;
 
@@ -293,19 +321,19 @@ export default function Root() {
   }
   function changeExperiment(enabled:boolean){
     const session=camera.current;if(!session?.setExperiment||modeRef.current==='calibrating')return;
-    if(modeRef.current==='gaze')pause();
+    if(isCameraSelection(modeRef.current))pause();
     experimentRef.current=enabled;setExperiment(enabled);setShowResearch(false);setResearchFrame(null);setResearchState('collecting');setResearchMetrics([]);
     session.setExperiment(enabled);if(enabled)invalidate();
     resetDwell();setMessage(enabled?'Эксперимент включён: пройдите 9+4 точки. Карточками по-прежнему управляет только базовый движок.':'Эксперимент выключен.');recordSettings();
   }
-  function toggleResearch(){if(modeRef.current==='gaze')pause('Экспериментальная отладка изменена; выбор на паузе.');setShowResearch(v=>!v);}
+  function toggleResearch(){if(isCameraSelection(modeRef.current))pause('Экспериментальная отладка изменена; выбор на паузе.');setShowResearch(v=>!v);}
   function startEyeSetup(){
-    const session=camera.current;if(!session?.beginEyeSetup||!['camera-ready','camera-paused','gaze'].includes(modeRef.current))return;
+    const session=camera.current;if(!session?.beginEyeSetup||!['camera-ready','camera-paused','gaze','gaze-practice'].includes(modeRef.current))return;
     pause('Смотрите естественно на центр экрана, не нужно специально моргать или широко открывать глаза.');invalidate();eyesRef.current=null;setEyes(null);eyeReady.current=false;setEyeSetup(true);setupSince.current=performance.now();setResearchFrame(null);setResearchState('collecting');session.beginEyeSetup();
   }
   async function startCalibration(){
     const session=camera.current;
-    if(!session||(session.beginEyeSetup&&!eyeReady.current)||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
+    if(!session||(session.beginEyeSetup&&!eyeReady.current)||!['camera-ready','camera-paused','gaze','gaze-practice','calibrating'].includes(modeRef.current))return;
     invalidate();resetDwell();setChoice(null);setResearchState('collecting');updateMode('calibrating');
     calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0,settling:CALIBRATION_PROFILES[calProfileRef.current].settleMs,quality:null});setMessage('Смотрите только на жёлтую точку, не следите за курсором. Переходы автоматические.');
     try{
@@ -313,12 +341,24 @@ export default function Root() {
       if(camera.current===session&&modeRef.current==='calibrating'){calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit,calProfileRef.current,experimentRef.current);recordSettings();logTarget(calibration.current);}
     }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
   }
+  function changeSelectionMode(next:SelectionMode){
+    if(next===selectionModeRef.current)return;
+    if(isCameraSelection(modeRef.current)||modeRef.current==='mouse')pause('Режим выбора изменён. Включите взгляд заново.');
+    selectionModeRef.current=next;setSelectionMode(next);setChoice(null);resetDwell();
+    setMessage(next==='direct'?'Выбор без подтверждения: фраза сразу появится на экране.':'Выбор с подтверждением: понадобится отдельное подтверждение.');
+    recordSettings();
+  }
+  function enablePractice(){
+    if(!camera.current||!practiceEligibleRef.current||calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
+    resetDwell();setChoice(null);setShowPreview(false);setPracticeCount(0);setPracticeLast('');if('speechSynthesis' in window)speechSynthesis.cancel();updateMode('gaze-practice');
+    setMessage('Только тренировка, без сообщений и озвучивания. Смотрите сначала на нейтральную полосу, затем на пронумерованную цель.');
+  }
   function enableGaze(){
     if(!camera.current||!calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
-    resetDwell();setChoice(null);updateMode('gaze');setMessage('Смотрите сначала на нейтральную полосу, затем на карточку.');
+    resetDwell();setChoice(null);setShowPreview(false);updateMode('gaze');setMessage('Посмотрите на нейтральную полосу, затем удерживайте взгляд на карточке '+(holdRef.current/1000).toLocaleString('ru-RU')+' с. '+(selectionModeRef.current==='direct'?'Фраза появится сразу, без подтверждения.':'Затем подтвердите выбор.'));
   }
   function togglePreview(next:boolean){
-    if(modeRef.current==='gaze')pause('Предпросмотр изменён. Выбор на паузе; для продолжения включите взгляд вручную.');
+    if(isCameraSelection(modeRef.current))pause('Предпросмотр изменён. Выбор на паузе; для продолжения включите взгляд вручную.');
     setShowPreview(next);
   }
   function switchTracker(next:EngineId){
@@ -327,8 +367,8 @@ export default function Root() {
     stop('Движок изменён. Камера и старая калибровка сброшены; включите камеру и пройдите проверку заново.');
     trackerRef.current=next;setTrackerId(next);
   }
-  function changeSmooth(next:SmoothProfile){smoothRef.current=next;setSmoothProfile(next);resetDwell();if(modeRef.current==='gaze')pause('Сглаживание изменено. Включите взгляд заново.');recordSettings();}
-  function changeRaw(next:boolean){rawRef.current=next;setShowRaw(next);resetDwell();if(modeRef.current==='gaze')pause('Отладочный курсор изменён. Включите взгляд заново.');recordSettings();}
+  function changeSmooth(next:SmoothProfile){smoothRef.current=next;setSmoothProfile(next);resetDwell();if(isCameraSelection(modeRef.current))pause('Сглаживание изменено. Включите взгляд заново.');recordSettings();}
+  function changeRaw(next:boolean){rawRef.current=next;setShowRaw(next);resetDwell();if(isCameraSelection(modeRef.current))pause('Отладочный курсор изменён. Включите взгляд заново.');recordSettings();}
   function mouseMode(){
     stop('Режим тренировки. Камера не используется.');
     updateMode('mouse');setMessage('Тренировка мышью: наведите курсор на нейтральную полосу, затем удерживайте над карточкой.');
@@ -338,7 +378,7 @@ export default function Root() {
     const interval=window.setInterval(()=>{
       const now=performance.now();
       if(modeRef.current==='mouse')feed(mousePoint.current);
-      else if(modeRef.current==='gaze'){
+      else if(isCameraSelection(modeRef.current)){
         const expired=engine.current.expire(now);
         if(expired){setDwell(expired);setCursor(null);}
       }
@@ -368,7 +408,7 @@ export default function Root() {
     const hidden=()=>{if(document.hidden){stop('Вкладка скрыта — камера выключена.');endRecording('hidden');}};
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();stop('Остановлено клавишей Escape.');}};
     const resize=()=>{recordSettings();if(camera.current){if(experimentRef.current){camera.current.setExperiment?.(true);setResearchState('collecting');}invalidate();pause('Размер окна изменился. Нужна повторная калибровка.');}else resetDwell();};
-    const blur=()=>{focused.current=false;clearDiagnosticCursor();setCursor(null);setResearchFrame(null);if(['mouse','gaze','calibrating'].includes(modeRef.current))pause('Окно потеряло фокус. Выбор приостановлен.');};
+    const blur=()=>{focused.current=false;clearDiagnosticCursor();setCursor(null);setResearchFrame(null);if(['mouse','gaze','gaze-practice','calibrating'].includes(modeRef.current))pause('Окно потеряло фокус. Выбор приостановлен.');};
     const focus=()=>{focused.current=true;};
     window.addEventListener('pointermove',move);document.documentElement.addEventListener('pointerleave',leave);
     window.addEventListener('keydown',key);window.addEventListener('resize',resize);window.addEventListener('blur',blur);window.addEventListener('focus',focus);
@@ -379,7 +419,8 @@ export default function Root() {
   // Callbacks read refs, so the timer/listeners deliberately install once.
   },[]);
 
-  const gazeActive=mode==='gaze'||mode==='mouse';
+  const practiceActive=mode==='gaze-practice';
+  const gazeActive=isCameraSelection(mode)||mode==='mouse';
   const cameraOn=mode!=='manual'&&mode!=='mouse';
   const researchSignal=researchState==='ready'?(researchFrame?.estimate?.fused?'Объединённая оценка есть':researchFrame?.estimate?.left&&researchFrame.estimate.right?'Оценки расходятся — Σ скрыта':'Нет свежей парной оценки'):'';
 
@@ -387,10 +428,10 @@ export default function Root() {
   const collectionProgress=Math.min(1,calProgress.samples/calConfig.requiredSamples,calProgress.continuous/calConfig.spanMs);
   const haloPhase=calProgress.settling>0?'settling':calProfile==='precise'&&step<TRAIN.length&&calProgress.limit>0&&calProgress.recorded<calProgress.limit?'recording':'collecting';
   const haloProgress=Math.max(0,Math.min(100,Math.round(100*(haloPhase==='settling'?1-calProgress.settling/calConfig.settleMs:haloPhase==='recording'?calProgress.recorded/calProgress.limit:collectionProgress))));
-  return <main className="shell">
+  return <main className={'shell'+(isCameraSelection(mode)?' camera-selecting':'')}>
     <div inert={mode==='calibrating'}>
     <header className="header"><div><p className="eyebrow">SRW · ВЗГЛЯД</p><h1>Доска общения</h1></div>
-      <span className={'indicator '+(gazeActive?'on':'')}>{mode==='mouse'?'Тренировка':mode==='gaze'?'Взгляд активен':cameraOn?'Камера / настройка':'Ручной режим'}</span>
+      <span className={'indicator '+(gazeActive?'on':'')}>{mode==='mouse'?'Тренировка':practiceActive?'Тренировка взгляда':mode==='gaze'?'Взгляд активен':cameraOn?'Камера / настройка':'Ручной режим'}</span>
     </header>
     <div className="toolbar" aria-label="Управление">
       <label className="hold">Движок <select aria-label="Движок взгляда" value={trackerId} onChange={e=>switchTracker(e.target.value as EngineId)}>
@@ -400,21 +441,26 @@ export default function Root() {
       {cameraOn && mode!=='starting' && trackerId==='webeyetrack'&&mode!=='calibrating'&&<button onClick={startEyeSetup}>{eyeSetup?'Повторить настройку глаз':'Настроить открытие глаз'}</button>}
       {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'||(trackerId==='webeyetrack'&&!eyeReady.current)}>Калибровка</button>}
       {cameraOn&&<button aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>}
-      {cameraOn && calibrated && mode!=='gaze' && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
+      {cameraOn && calibrated && !isCameraSelection(mode) && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
+      {cameraOn&&practiceEligible&&!calibrated&&!gazeActive&&mode!=='starting'&&mode!=='calibrating'&&<button className="practice-start" onClick={enablePractice}>Тренировка взглядом (без сообщений)</button>}
       {gazeActive && <button onClick={()=>pause()}>Пауза</button>}
       <button onClick={mouseMode} disabled={cameraOn||mode==='mouse'||starting}>Тренировка мышью</button>
       {cameraOn && <button className="stop" onClick={()=>stop()}>Выключить камеру (Esc)</button>}
       {mode==='mouse' && <button onClick={()=>stop()}>Выйти из тренировки (Esc)</button>}
+      <label className="hold selection-mode">Выбор <select aria-label="Режим выбора" value={selectionMode} onChange={e=>changeSelectionMode(e.target.value as SelectionMode)}>
+        <option value="confirm">С подтверждением</option><option value="direct">Сразу, без подтверждения</option>
+      </select></label>
       <label className="hold">Удержание <select aria-label="Время удержания" value={hold} onChange={e=>{const value=Number(e.target.value);holdRef.current=value;setHold(value);resetDwell();}}>
         <option value={1000}>1 с</option><option value={1500}>1,5 с</option><option value={2000}>2 с</option><option value={3000}>3 с</option>
       </select></label>
     </div>
-    {cameraOn&&mode!=='starting'&&mode!=='gaze'&&<div className="cal-profile"><label htmlFor="cal-profile">Режим калибровки </label><select id="cal-profile" value={calProfile} disabled={mode==='calibrating'} onChange={e=>{const profile=e.target.value as CalibrationProfile;calProfileRef.current=profile;setCalProfile(profile);if(calibratedRef.current){camera.current?.cancelExperiment?.();setResearchState('collecting');invalidate();resetDwell();setMessage('Режим изменён. Пройдите калибровку заново.');}recordSettings();}}>
+    {cameraOn&&mode!=='starting'&&!isCameraSelection(mode)&&<div className="cal-profile"><label htmlFor="cal-profile">Режим калибровки </label><select id="cal-profile" value={calProfile} disabled={mode==='calibrating'} onChange={e=>{const profile=e.target.value as CalibrationProfile;calProfileRef.current=profile;setCalProfile(profile);if(calibratedRef.current||practiceEligibleRef.current){camera.current?.cancelExperiment?.();setResearchState('collecting');invalidate();resetDwell();setMessage('Режим изменён. Пройдите калибровку заново.');}recordSettings();}}>
       <option value="quick">Быстрая (обычная)</option><option value="precise">Точная (медленнее)</option>
     </select><small>{calProfile==='precise'?'1,5 с на перевод взгляда + 2 с сбора; 13 точек. У WebGazer дополнительно 5 образцов перед сбором. При нестабильных измерениях возможен повтор.':'0,8 с на перевод взгляда + 1,1 с сбора; 13 точек.'}</small></div>}
-    <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
+    {cameraOn&&calibrated&&!gazeActive&&<p className="selection-guide">После проверки 4/4 нажмите «Включить взгляд»: нейтральная полоса → удержание карточки → нейтральная полоса для нового выбора. {selectionMode==='direct'?'Без повторного подтверждения.':'С подтверждением.'}</p>}
+    <p className="status" role="status">{message}{isCameraSelection(mode)&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
     {(cameraOn||phaseError)&&<div className="startup-status"><strong>Этап: {phaseText[startupPhase]}{mode==='starting'?' · '+phaseElapsed+' с':''}</strong>{phaseError&&<span>Ошибка: {phaseError}</span>}</div>}
-    <details className="record-controls" onToggle={()=>{if(modeRef.current==='gaze')pause('Отладочная панель открыта. Выбор на паузе.');}}>
+    <details className="record-controls" onToggle={()=>{if(isCameraSelection(modeRef.current))pause('Отладочная панель открыта. Выбор на паузе.');}}>
       <summary>Запись диагностики и сглаживание{recordStatus.active?' · ● Запись идёт':''}</summary>
       <p>Запись по кнопке содержит персональные координаты взгляда и технические данные. Без видео, аудио, текста сообщений, кадров лица. Только в памяти страницы; не отправляется автоматически. До 3 минут / 8000 событий.</p>
       <div className="debug-buttons">
@@ -430,28 +476,30 @@ export default function Root() {
       </div>
       <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. Оба движка используют выбранное дополнительное сглаживание курсора и выбора; WebEyeTrack сохраняет внутренний фильтр Калмана. Сырые измерения для калибровки не меняются.</p>
     </details>
-    {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
-    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
-    {cameraOn&&provider&&<div className="signal-status" data-provider={provider.backend}><strong>CNN: {provider.backend.toUpperCase()}{provider.simd?' SIMD':''} · {provider.threads} поток</strong><span>Проверочный запуск {provider.warmupMs} мс{provider.fallback?' · резервный CPU ('+provider.fallback+')':''}</span></div>}
-    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&mode!=='gaze'&&<section className="research-report">
+    {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':practiceActive?'только тренировка, сообщения отключены':'сырая оценка, выбор отключён'}</span></div>}
+    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&!isCameraSelection(mode)&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
+    {cameraOn&&provider&&!isCameraSelection(mode)&&<div className="signal-status" data-provider={provider.backend}><strong>CNN: {provider.backend.toUpperCase()}{provider.simd?' SIMD':''} · {provider.threads} поток</strong><span>Проверочный запуск {provider.warmupMs} мс{provider.fallback?' · резервный CPU ('+provider.fallback+')':''}</span></div>}
+    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&!isCameraSelection(mode)&&<section className="research-report">
       <label><input type="checkbox" checked={experiment} onChange={e=>changeExperiment(e.target.checked)}/> Эксперимент: два глаза (только диагностика)</label>
       {experiment&&<><label><input type="checkbox" checked={showResearch} onChange={toggleResearch}/> Показать оценки Л / П / Σ</label><small>{researchText[researchState]}. {researchSignal}. Л — левый глаз, П — правый, Σ — объединение. Не управляют карточками.</small></>}
     </section>}
-    {experiment&&mode!=='gaze'&&researchMetrics.length>0&&<ResearchReport metrics={researchMetrics}/>}
-    {accuracy&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
+    {experiment&&!isCameraSelection(mode)&&researchMetrics.length>0&&<ResearchReport metrics={researchMetrics}/>}
+    {accuracy&&!isCameraSelection(mode)&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
-    {pending ? <section className="confirmation" aria-label="Подтверждение">
+    {practiceActive?<><section className="practice-banner" aria-label="Тренировка без сообщений"><strong>Только тренировка взгляда — сообщения и озвучивание отключены</strong><span>Засчитано целей: <b data-practice-count>{practiceCount}</b>{practiceLast?' · последняя: '+practiceLast:''}</span><small>Смотрите на нейтральную полосу, затем на цель. Здесь нет карточек реальных потребностей.</small></section>
+      <section className="board practice-board" aria-label="Тренировочные цели">{PRACTICE_CARDS.map(card=><ActionCard key={card.id} card={card} active={dwell.target===card.id} progress={dwell.target===card.id?dwell.progress:0} onClick={()=>{if(card.id==='pause')pause();}}/>)}</section></>
+      :pending ? <section className="confirmation" aria-label="Подтверждение">
       <h2>{pending.phrase}</h2><p>Это сообщение ещё не подтверждено.</p>
       <div className="confirm-row">{[CANCEL,CONFIRM].map(card=><ActionCard key={card.id} card={card} active={dwell.target===card.id} progress={dwell.target===card.id?dwell.progress:0} onClick={()=>activate(card.id)}/>)}</div>
     </section>:<section className="board" aria-label="Карточки общения">{CARDS.map(card=><ActionCard key={card.id} card={card} active={dwell.target===card.id} progress={dwell.target===card.id?dwell.progress:0} onClick={()=>activate(card.id)}/>)}</section>}
-    <section className="output" aria-label="Сообщение"><span>Подтверждённое сообщение</span><strong aria-live="polite">{request||'—'}</strong>
+    {!practiceActive&&<section className="output" aria-label="Сообщение"><span>{selectionMode==='direct'?'Выбранное сообщение':'Подтверждённое сообщение'}</span><strong aria-live="polite">{request||'—'}</strong>
       <div className="output-actions">
         <button disabled={!request} onClick={()=>{setVoiceMessage(speakLocally(request)?'':'Нет локального русского голоса.');}}>Озвучить</button>
         <button disabled={!request} onClick={()=>{setRequest('');setVoiceMessage('');}}>Очистить</button>
-        <label><input type="checkbox" checked={autoVoice} onChange={e=>{autoVoiceRef.current=e.target.checked;setAutoVoice(e.target.checked);}}/> Озвучивать подтверждение локально</label>
+        <label><input type="checkbox" checked={autoVoice} onChange={e=>{autoVoiceRef.current=e.target.checked;setAutoVoice(e.target.checked);}}/> Озвучивать выбранную фразу локально</label>
       </div>
       {voiceMessage&&<p role="status">{voiceMessage}</p>}
-    </section>
+    </section>}
     <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер. <a href="./licenses/index.html">Исходники и лицензии</a>.</footer>
     </div>
     {cameraOn&&showPreview&&mode!=='calibrating'&&<CameraPreview session={camera.current} onHide={()=>togglePreview(false)}/>}
@@ -492,6 +540,6 @@ export default function Root() {
       const p=researchFrame.estimate?.[method];if(!p||p.x<0||p.y<0||p.x>=1||p.y>=1)return null;
       return <span key={method} className={'research-cursor '+method} style={{left:p.x*innerWidth,top:p.y*innerHeight}} aria-hidden="true">{method==='left'?'Л':method==='right'?'П':'Σ'}</span>;
     })}
-    {cursor&&(gazeActive||cameraOn)&&<span className={'cursor '+(cameraOn&&mode!=='gaze'?'raw-cursor':'')} style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
+    {cursor&&(gazeActive||cameraOn)&&<span className={'cursor '+(cameraOn&&!isCameraSelection(mode)?'raw-cursor':'')} style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
   </main>;
 }

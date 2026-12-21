@@ -37,3 +37,16 @@ describe('dwell safety',()=>{
   for(const p of [null,{x:NaN,y:1},{x:1,y:Infinity},{x:-1,y:1},{x:10,y:1}])expect(validPoint(p,10,10)).toBe(false);
  });
 });
+
+it('direct selection is latched across repeated cards and lost signal until valid neutral rearm',()=>{
+ const d=new Dwell();unlock(d);
+ for(let t=500;t<1500;t+=100)expect(d.feed('drink',t,1000).activation).toBeNull();
+ expect(d.feed('drink',1500,1000).activation).toBe('drink');
+ for(let t=1600;t<3500;t+=100)expect(d.feed(t%200?'drink':'eat',t,1000).activation).toBeNull();
+ expect(d.feed(null,3600,1000).locked).toBe(true);
+ expect(d.expire(4300)?.locked).toBe(true);
+ for(let t=4400;t<6000;t+=100)expect(d.feed('eat',t,1000).activation).toBeNull();
+ unlock(d,6100);
+ for(let t=6600;t<7600;t+=100)expect(d.feed('eat',t,1000).activation).toBeNull();
+ expect(d.feed('eat',7600,1000).activation).toBe('eat');
+});

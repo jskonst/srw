@@ -4,7 +4,7 @@ import type {EyeDebug} from './eyeOpening';
 import type {Point} from './dwell';
 import type {EngineId,Signal,EnginePhase,ErrorCode,FrameTiming,ModelProvider} from '../Camera/session';
 import type {SmoothProfile} from './smoothing';
-export type RecordMode='manual'|'mouse'|'starting'|'camera-ready'|'calibrating'|'camera-paused'|'gaze';
+export type RecordMode='manual'|'mouse'|'starting'|'camera-ready'|'calibrating'|'camera-paused'|'gaze'|'gaze-practice';
 export const RECORD_DURATION_MS=180000;
 export const RECORD_LIMIT=8000;
 export type Capabilities={browser:string;secure:boolean;mediaDevices:boolean;worker:boolean;wasm:boolean;offscreenCanvas:boolean;webgl2Api:boolean};
@@ -35,7 +35,7 @@ export type DiagnosticEvent=
  |(EventBase&{kind:'research-validation';comparison:ResearchComparison})
  |(EventBase&{kind:'validation';index:number;medianPx:number|null;within18Pct:number;count:number;pass:boolean})
  |(EventBase&{kind:'signal';signal:Signal;fps:number;valid:number;total:number})
- |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;calibrationProfile?:CalibrationProfile;binocularExperiment?:boolean;width:number;height:number});
+ |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;calibrationProfile?:CalibrationProfile;binocularExperiment?:boolean;selectionMode?:'confirm'|'direct';width:number;height:number});
 type Row=DiagnosticEvent&{tMs:number};
 export type RecordingStatus={active:boolean;count:number;elapsedMs:number;reason:'manual'|'duration-limit'|'record-limit'|'hidden'|null};
 export class GazeRecorder {
