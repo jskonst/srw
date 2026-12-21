@@ -3,11 +3,11 @@ import {median,representative} from './affine';
 
 // Experimental 2-D screen mapping, not stereo depth or a clinical eye tracker.
 export type EyeFeatures={left:Point;right:Point};
-export type ResearchEstimate={left:Point|null;right:Point|null;fused:Point|null};
+export type ResearchEstimate={left:Point|null;right:Point|null;fused:Point|null;hybrid?:Point|null};
 export type ResearchState='collecting'|'ready'|'insufficient-geometry'|'unstable-fit';
 export type ResearchFrame={frameId:number;state:ResearchState;estimate:ResearchEstimate|null;leftWeight?:number;disagreementLimit?:number};
 export type ResearchMetric={count:number;available:number;medianPx:number|null;within18Pct:number;pass:boolean};
-export type ResearchComparison={index:number;baseline:ResearchMetric;left:ResearchMetric;right:ResearchMetric;fused:ResearchMetric};
+export type ResearchComparison={index:number;baseline:ResearchMetric;left:ResearchMetric;right:ResearchMetric;fused:ResearchMetric;hybrid?:ResearchMetric};
 const finite=(p:Point|null|undefined):p is Point=>!!p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
 const bounded=(p:Point)=>Math.abs(p.x)<=4&&Math.abs(p.y)<=4;
 const eyeIds={left:{corners:[362,263],iris:[473,474,475,476,477]},right:{corners:[33,133],iris:[468,469,470,471,472]}};
