@@ -1,3 +1,5 @@
+import CentralArena from './CentralArena';
+import type {BoardLayout} from './centralLayout';
 import DiagnosticsControls from './DiagnosticsControls';
 import CommunicationBoard from './CommunicationBoard';
 import CalibrationOverlay from './CalibrationOverlay';
@@ -10,9 +12,10 @@ import {isCameraSelection,type SelectionMode} from './selection';
 import {ResearchReport,researchText} from './ResearchReport';
 import {useGazeController} from './useGazeController';
 export default function Root(){
- const {mode,cameraOn,gazeActive,practiceActive,trackerId,switchTracker,startCamera,starting,startEyeSetup,eyeSetup,eyeReady,startCalibration,togglePreview,showPreview,calibrated,enableGaze,practiceEligible,enablePractice,pause,mouseMode,stop,selectionMode,changeSelectionMode,hold,holdRef,setHold,resetDwell,calProfile,calProfileRef,setCalProfile,calibratedRef,practiceEligibleRef,camera,setResearchState,invalidate,setMessage,recordSettings,message,tracking,phaseError,startupPhase,phaseElapsed,modeRef,recordStatus,beginRecording,endRecording,downloadRecording,clearRecording,smoothProfile,changeSmooth,showRaw,changeRaw,diagnostic,eyes,frameStatsView,provider,experiment,changeExperiment,showResearch,toggleResearch,researchState,researchSignal,researchMetrics,accuracy,dwell,practiceCount,practiceLast,pending,activate,request,setVoiceMessage,setRequest,autoVoiceRef,setAutoVoice,autoVoice,voiceMessage,step,calProgress,haloPhase,haloProgress,diagnosticView,focused,researchFrame,cursor}=useGazeController();
+ const {boardLayout,boardPage,changeLayout,mode,cameraOn,gazeActive,practiceActive,trackerId,switchTracker,startCamera,starting,startEyeSetup,eyeSetup,eyeReady,startCalibration,togglePreview,showPreview,calibrated,enableGaze,practiceEligible,enablePractice,pause,mouseMode,stop,selectionMode,changeSelectionMode,hold,holdRef,setHold,resetDwell,calProfile,calProfileRef,setCalProfile,calibratedRef,practiceEligibleRef,camera,setResearchState,invalidate,setMessage,recordSettings,message,tracking,phaseError,startupPhase,phaseElapsed,modeRef,recordStatus,beginRecording,endRecording,downloadRecording,clearRecording,smoothProfile,changeSmooth,showRaw,changeRaw,diagnostic,eyes,frameStatsView,provider,experiment,changeExperiment,showResearch,toggleResearch,researchState,researchSignal,researchMetrics,accuracy,dwell,practiceCount,practiceLast,pending,activate,request,setVoiceMessage,setRequest,autoVoiceRef,setAutoVoice,autoVoice,voiceMessage,step,calProgress,haloPhase,haloProgress,diagnosticView,focused,researchFrame,cursor}=useGazeController();
+  const centralActive=isCameraSelection(mode)&&boardLayout==='central';
   return <main className={'shell'+(isCameraSelection(mode)?' camera-selecting':'')}>
-    <div inert={mode==='calibrating'}>
+    {centralActive?<CentralArena boardPage={boardPage} practiceActive={practiceActive} pending={pending} dwell={dwell} activate={activate} request={request} tracking={tracking} diagnostic={diagnostic} practiceCount={practiceCount} practiceLast={practiceLast} stop={stop} pause={pause} selectionMode={selectionMode} recordStatus={recordStatus}/>:<div inert={mode==='calibrating'}>
     <header className="header"><div><p className="eyebrow">SRW · ВЗГЛЯД</p><h1>Доска общения</h1></div>
       <span className={'indicator '+(gazeActive?'on':'')}>{mode==='mouse'?'Тренировка':practiceActive?'Тренировка взгляда':mode==='gaze'?'Взгляд активен':cameraOn?'Камера / настройка':'Ручной режим'}</span>
     </header>
@@ -30,6 +33,7 @@ export default function Root(){
       <button onClick={mouseMode} disabled={cameraOn||mode==='mouse'||starting}>Тренировка мышью</button>
       {cameraOn && <button className="stop" onClick={()=>stop()}>Выключить камеру (Esc)</button>}
       {mode==='mouse' && <button onClick={()=>stop()}>Выйти из тренировки (Esc)</button>}
+      <label className="hold">Карточки <select aria-label="Расположение карточек" value={boardLayout} onChange={e=>changeLayout(e.target.value as BoardLayout)}><option value="central">4 в центре</option><option value="classic">Все карточки</option></select></label>
       <label className="hold selection-mode">Выбор <select aria-label="Режим выбора" value={selectionMode} onChange={e=>changeSelectionMode(e.target.value as SelectionMode)}>
         <option value="confirm">С подтверждением</option><option value="direct">Сразу, без подтверждения</option>
       </select></label>
@@ -56,7 +60,7 @@ export default function Root(){
     {accuracy&&!isCameraSelection(mode)&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <CommunicationBoard gazeActive={gazeActive} dwell={dwell} practiceActive={practiceActive} practiceCount={practiceCount} practiceLast={practiceLast} pause={pause} pending={pending} activate={activate} selectionMode={selectionMode} request={request} setVoiceMessage={setVoiceMessage} setRequest={setRequest} autoVoiceRef={autoVoiceRef} setAutoVoice={setAutoVoice} autoVoice={autoVoice} voiceMessage={voiceMessage}/>
     <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер. <a href="./licenses/index.html">Исходники и лицензии</a>.</footer>
-    </div>
+    </div>}
     {cameraOn&&showPreview&&mode!=='calibrating'&&<CameraPreview session={camera.current.session} onHide={()=>togglePreview(false)}/>}
     <CalibrationOverlay mode={mode} showPreview={showPreview} step={step} togglePreview={togglePreview} startCalibration={startCalibration} experiment={experiment} toggleResearch={toggleResearch} showResearch={showResearch} recordStatus={recordStatus} endRecording={endRecording} stop={stop} calProfile={calProfile} trackerId={trackerId} diagnostic={diagnostic} researchState={researchState} researchSignal={researchSignal} eyes={eyes} calProgress={calProgress} haloPhase={haloPhase} haloProgress={haloProgress} camera={camera}/>
     {diagnosticView&&cameraOn&&focused.current&&(()=>{

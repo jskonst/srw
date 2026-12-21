@@ -130,3 +130,22 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 /* Keep the active desktop targets, including Pause, on-screen. The preview
    is automatically hidden on activation; reopening it pauses selection. */
 @media(min-width:761px){.camera-selecting .board{gap:10px;}.camera-selecting .board .action-card{min-height:clamp(95px,15vh,155px);}.camera-selecting .board .card-icon{font-size:clamp(1.8rem,3.8vw,3rem);}}
+
+/* Target centers deliberately match the four independent verification points:
+ * 25/75% width and 33/70% height. No scrolling or edge targets. */
+.central-arena{position:fixed;inset:0;background:#101923;overflow:hidden;}
+.central-header{position:absolute;inset:12px 6% auto;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;}
+.central-header>div{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;}
+.central-header .indicator{font-size:.85rem;padding:5px 10px;}
+.central-controls button{border:1px solid #7391aa;background:#24384a;color:#fff;border-radius:8px;padding:8px 12px;min-height:44px;font-weight:650;}
+.central-controls .stop{background:#752d35;border-color:#ef9a9d;}
+.central-slot{position:absolute;width:34vw;max-width:560px;height:24vh;transform:translate(-50%,-50%);}
+.central-slot .action-card{width:100%;height:100%;min-height:0;font-size:clamp(1.15rem,3vw,2.1rem);padding:4px;}
+.central-slot .card-icon{font-size:clamp(1.6rem,5vh,3rem);}
+.central-slot.slot-0{left:25%;top:33%;}.central-slot.slot-1{left:75%;top:33%;}
+.central-slot.slot-2{left:25%;top:70%;}.central-slot.slot-3{left:75%;top:70%;}
+.central-neutral{position:absolute;left:50%;top:51.5%;transform:translate(-50%,-50%);width:84%;height:9vh;min-height:0;margin:0;font-size:clamp(.85rem,2vw,1.15rem);}
+.central-message{position:absolute;left:8%;right:8%;top:84%;bottom:1%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;}
+.central-message strong{font-size:clamp(1.25rem,3vw,2rem);line-height:1.15;}
+.central-message span,.central-message small{font-size:clamp(.72rem,1.8vw,.9rem);color:#c3dfef;}
+@media(max-height:600px){.central-header{inset:3px 4% auto;gap:2px}.central-header>div{gap:4px}.central-header .indicator{padding:2px 6px}.central-header small{font-size:.68rem}.central-controls button{min-height:34px;padding:2px 6px}.central-message small{display:none}.central-slot .action-card{gap:2px;}}
