@@ -340,6 +340,10 @@ export default function Root() {
 
   const gazeActive=mode==='gaze'||mode==='mouse';
   const cameraOn=mode!=='manual'&&mode!=='mouse';
+  const calConfig=CALIBRATION_PROFILES[calProfile];
+  const collectionProgress=Math.min(1,calProgress.samples/calConfig.requiredSamples,calProgress.continuous/calConfig.spanMs);
+  const haloPhase=calProgress.settling>0?'settling':calProfile==='precise'&&step<TRAIN.length&&calProgress.limit>0&&calProgress.recorded<calProgress.limit?'recording':'collecting';
+  const haloProgress=Math.max(0,Math.min(100,Math.round(100*(haloPhase==='settling'?1-calProgress.settling/calConfig.settleMs:haloPhase==='recording'?calProgress.recorded/calProgress.limit:collectionProgress))));
   return <main className="shell">
     <div inert={mode==='calibrating'}>
     <header className="header"><div><p className="eyebrow">SRW · ВЗГЛЯД</p><h1>Доска общения</h1></div>
@@ -410,7 +414,7 @@ export default function Root() {
        {recordStatus.active&&<button className="calibration-action recording-stop" onClick={()=>endRecording()}>● Стоп записи</button>}
        <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
       </div>
-      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — сырая оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель.'} Янтарная оценка не засчитывается.</div>
+      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — сырая оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель.'} Внешний круг цели показывает ход сбора. Янтарная оценка не засчитывается.</div>
       <div className="calibration-debug" data-signal={diagnostic.signal}>
         <strong>{signalText(diagnostic.signal)}</strong>
         {trackerId==='webeyetrack'&&<span>Левый глаз: {eyes?.left?.toFixed(3)??'—'} / {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / {eyes?.rightThreshold?.toFixed(3)??'—'}</span>}
@@ -420,7 +424,12 @@ export default function Root() {
         {step<TRAIN.length&&calProgress.limit>0&&<span>Образцы WebGazer: {calProgress.recorded}/{calProgress.limit}</span>}
         <progress value={Math.min(calProgress.samples,CALIBRATION_PROFILES[calProfile].requiredSamples)} max={CALIBRATION_PROFILES[calProfile].requiredSamples} aria-label="Прогресс измерений"/>
       </div>
-      <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}/>
+      <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}>
+        <svg className="target-halo" data-phase={haloPhase} data-progress={haloProgress} viewBox="0 0 76 76" aria-hidden="true">
+          <circle className="target-halo-track" cx="38" cy="38" r="32" />
+          <circle className="target-halo-progress" cx="38" cy="38" r="32" pathLength="100" strokeDasharray={haloProgress+' 100'} />
+        </svg>
+      </span>
       {showPreview&&<CameraPreview session={camera.current} side={TARGETS[step][0]>.65?'left':'right'} onHide={()=>togglePreview(false)}/>}
     </div>}
     {diagnosticView&&cameraOn&&focused.current&&(()=>{

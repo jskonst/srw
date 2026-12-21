@@ -339,6 +339,7 @@ def run_webeye_mock(browser,url):
     expect(page.locator(".calibration-caption")).to_contain_text("1/13")
     expect(page.locator(".diagnostic-cursor")).to_be_visible()
     assert page.locator(".calibration-debug progress").get_attribute("value")=="0"
+    expect(page.locator(".target-halo")).to_have_attribute("data-progress","0")
     page.evaluate("window.eyeDelay=20")
     page.clock.run_for(1300)
     expect(page.locator(".cursor.raw-cursor")).to_be_visible()
@@ -416,6 +417,7 @@ def run_precise(browser,url,engine):
     expect(page.locator(".calibration-caption")).to_contain_text("точная")
     expect(page.locator(".calibration-caption")).to_contain_text("не на курсор")
     expect(page.locator(".calibration-debug progress")).to_have_attribute("max","16")
+    expect(page.locator(".target-halo")).to_be_visible()
     if engine=="webeyetrack":
         # A visibly unstable raw series retries collection rather than accepting
         # a target or learning a biased correction. Only synthetic coordinates.
@@ -423,6 +425,9 @@ def run_precise(browser,url,engine):
         for n in range(24):
             page.evaluate("p=>window.eyePoint=p",{"x":-.25 if n%2 else .35,"y":0})
             page.clock.run_for(130)
+            if n==5:
+                expect(page.locator(".target-halo")).to_have_attribute("data-phase","collecting")
+                assert 0<int(page.locator(".target-halo").get_attribute("data-progress"))<100
         expect(page.locator(".quality-warn")).to_contain_text("повтор сбора")
         expect(page.locator(".calibration-caption")).to_contain_text("1/13")
     for i in range(13):

@@ -107,3 +107,9 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 .cal-profile select{max-width:100%;min-width:0;background:#24384a;color:#fff;border:1px solid #7391aa;border-radius:7px;min-height:36px;padding:5px 8px;}
 .cal-profile small{flex:1 1 200px;line-height:1.3;}
 .quality-warn{color:#ffdc7f;font-weight:650;}
+/* Progress belongs to the stationary yellow target, not the movable gaze ring. */
+.target-halo{position:absolute;left:50%;top:50%;width:76px;height:76px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
+.target-halo circle{fill:none;stroke-width:6;}
+.target-halo-track{stroke:#516052;}
+.target-halo-progress{stroke:#fff2b0;transform-origin:38px 38px;transform:rotate(-90deg);}
+.target-halo[data-phase="settling"] .target-halo-progress,.target-halo[data-phase="recording"] .target-halo-progress{stroke:#b4bdad;}
