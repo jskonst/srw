@@ -149,3 +149,5 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 .central-message strong{font-size:clamp(1.25rem,3vw,2rem);line-height:1.15;}
 .central-message span,.central-message small{font-size:clamp(.72rem,1.8vw,.9rem);color:#c3dfef;}
 @media(max-height:600px){.central-header{inset:3px 4% auto;gap:2px}.central-header>div{gap:4px}.central-header .indicator{padding:2px 6px}.central-header small{font-size:.68rem}.central-controls button{min-height:34px;padding:2px 6px}.central-message small{display:none}.central-slot .action-card{gap:2px;}}
+
+.research-cursor.hybrid{color:#ffc270;border:3px double currentColor;width:54px;height:54px;align-items:center;}

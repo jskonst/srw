@@ -587,13 +587,14 @@ def run_binocular_mock(browser,url):
         if i==0:expect(page.locator(".research-cursor")).to_have_count(0)
         if i==9:
             page.clock.run_for(200)
-            expect(page.locator(".research-cursor")).to_have_count(3)
+            expect(page.locator(".research-cursor")).to_have_count(4)
         for _ in range(38):
             page.clock.run_for(100)
             label=page.locator(".calibration-caption")
             if not label.count() or f"{i+1}/13" not in label.inner_text():break
     expect(page.locator(".accuracy")).to_contain_text("Проверка 3/4")
     expect(page.locator("[data-method=fused]")).to_contain_text("4/4")
+    expect(page.locator("[data-method=hybrid]")).to_contain_text("CNN + движение глаз")
     expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
     commands=page.evaluate("window.binoCommands")
     assert len(commands)==9 and all(c["index"]==i and c["count"]>=9 and c["accepted"] for i,c in enumerate(commands)),commands
@@ -661,6 +662,7 @@ def run_binocular_mock(browser,url):
     expect(page.locator(".output strong")).to_have_text("—")
     assert page.evaluate("[practiceSpeechCalls,practiceSpeechChecks]")==[0,0],page.evaluate("[practiceSpeechCalls,practiceSpeechChecks]")
     data=stop_download_log(page);events=data["events"]
+    assert any(e["kind"]=="calibration-frame" and e["collected"] and e["frameId"] is not None for e in events)
     assert any(e["mode"]=="gaze-practice" for e in events)
     assert not any('"practice-'+str(i)+'"' in json.dumps(data) for i in range(1,8))
     assert not any(e.get("card") or e.get("practiceLast") or e.get("phrase") for e in events)

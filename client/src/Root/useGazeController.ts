@@ -1,3 +1,4 @@
+import {ComplementaryGaze} from '../gaze/complementary';
 import type {ResearchFrame,ResearchComparison,ResearchState} from '../gaze/binocular';
 import {visualEstimate,visualExpired,visualAge,type VisualEstimate} from '../gaze/visualEstimate';
 import type {EyeDebug} from '../gaze/eyeOpening';
@@ -52,6 +53,7 @@ export function useGazeController() {
   const [researchState,setResearchState]=useState<ResearchState>('collecting');
   const [researchMetrics,setResearchMetrics]=useState<ResearchComparison[]>([]);
   const lastResearch=useRef(0);
+  const hybrid=useRef(new ComplementaryGaze());
   const [calProfile,setCalProfile]=useState<CalibrationProfile>('quick');
   const calProfileRef=useRef<CalibrationProfile>('quick');
   const smoother=useRef(new GazeSmoother());
@@ -132,7 +134,7 @@ export function useGazeController() {
   const updateMode=(next:Mode)=>{const previous=modeRef.current;modeRef.current=next;setMode(next);if(previous!==next)log({kind:'state',previous,phase:phaseRef.current});};
   const setChoice=(next:Card|null)=>{pendingRef.current=next;setPending(next);};
   const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);practiceEligibleRef.current=false;setPracticeEligible(false);setPracticeCount(0);setPracticeLast('');setAccuracy('');setResearchMetrics([]);};
-  const resetDwell=()=>{setDwell(engine.current.reset());smoother.current.reset();setCursor(null);clearDiagnosticCursor();setResearchFrame(null);};
+  const resetDwell=()=>{hybrid.current.reset();setDwell(engine.current.reset());smoother.current.reset();setCursor(null);clearDiagnosticCursor();setResearchFrame(null);};
   const stop=(reason='Камера выключена. Выбор возможен вручную.',preserveError=false)=>{
     camera.current.stop();setStarting(false);calibrationGeneration.current++; calibration.current=null;experimentRef.current=false;setExperiment(false);setShowResearch(false);setResearchFrame(null);setResearchState('collecting');setResearchMetrics([]);
     invalidate(); resetDwell();setChoice(null);setTracking(false);lastValid.current=0;
@@ -222,13 +224,16 @@ export function useGazeController() {
     const accepted=inputSample(point,signal,latencyMs);point=accepted.point;signal=accepted.signal;
     // Camera processing may continue while an inactive window is paused, but
     // neither debug nor input state is repopulated until focus returns.
-    if(!focused.current||document.hidden){setCursor(null);clearDiagnosticCursor();setResearchFrame(null);return;}
+    if(!focused.current||document.hidden){hybrid.current.reset();setCursor(null);clearDiagnosticCursor();setResearchFrame(null);return;}
     diagnosticCursor.current=trackerRef.current==='webeyetrack'?visualEstimate(point,visualOnly,latencyMs,now,innerWidth,innerHeight):null;
     setDiagnosticView(diagnosticCursor.current?{estimate:diagnosticCursor.current,age:visualAge(diagnosticCursor.current,now)}:null);
     if(trackerRef.current==='webeyetrack'){frameStats.current={timing,latency:latencyMs};eyesRef.current=eyeDebug??null;if(eyeDebug?.ready&&!eyeReady.current){eyeReady.current=true;setEyeSetup(false);setMessage('Шаг 3/4. Открытие глаз настроено. Нажмите «Калибровка» и смотрите только на жёлтые цели.');}}
     if(experimentRef.current&&research&&point){
+      const f=research.estimate?.fused;
+      const candidate=hybrid.current.update(point,f?{x:f.x*innerWidth,y:f.y*innerHeight}:null,now,innerWidth,innerHeight);
+      if(research.estimate)research={...research,estimate:{...research.estimate,hybrid:candidate?{x:candidate.x/innerWidth,y:candidate.y/innerHeight}:null}};
       lastResearch.current=now;setResearchState(research.state);setResearchFrame(research);
-    }else setResearchFrame(null);
+    }else{hybrid.current.reset();setResearchFrame(null);}
     const valid=validPoint(point,innerWidth,innerHeight);
     if(valid){lastValid.current=now;setTracking(true);}
     else setTracking(false);
@@ -241,7 +246,7 @@ export function useGazeController() {
     log({kind:'sample',signal:actualSignal,raw:normalized(point,innerWidth,innerHeight),filtered:normalized(filtered,innerWidth,innerHeight),
       intervalMs,target:calibration.current?calibration.current.index+1:null,targetSamples:calibration.current?.samples.length??0,targetRecords:calibration.current?.recorded??0,
       ...(Number.isFinite(latencyMs)?{latencyMs:Math.round(latencyMs!)}:{}),...(errorCode?{errorCode}:{}),...(eyeDebug?{eyes:eyeDebug}:{}),...(timing?{timing}:{}),...(experimentRef.current&&research&&point?{research:{state:research.state,
-      estimate:research.estimate?{left:normalized(research.estimate.left,1,1),right:normalized(research.estimate.right,1,1),fused:normalized(research.estimate.fused,1,1)}:null,
+      estimate:research.estimate?{left:normalized(research.estimate.left,1,1),right:normalized(research.estimate.right,1,1),fused:normalized(research.estimate.fused,1,1),hybrid:normalized(research.estimate.hybrid??null,1,1)}:null,
       ...(research.leftWeight!==undefined?{leftWeight:Math.round(research.leftWeight*1000)/1000,disagreementLimit:Math.round((research.disagreementLimit??0)*1000)/1000}:{})}}:{})},now);
     // Always show a real current estimate in setup/calibration, explicitly
     // uncalibrated. Never invent or clamp a point when no estimate exists.
@@ -250,20 +255,21 @@ export function useGazeController() {
       const c=calibration.current;
       const session=camera.current.session;
       const sample=session?.rawTraining&&c.index<TRAIN.length?point:(valid?point:null);
-      const metricCount=c.metrics.length;const previousQuality=c.quality;
+      const metricCount=c.metrics.length;const previousQuality=c.quality;const index=c.index+1;const windowId=c.windowId;
       const result=c.step(now,sample,innerWidth,innerHeight,p=>(signal==='estimate'||signal==='no-estimate')?session?.record(p):false,
         (target,samples,index,ids)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight,ids),experimentRef.current?research:undefined);
+      log({kind:'calibration-frame',run:calibrationGeneration.current,index,window:c.collected?c.collectedWindow:windowId,collected:c.collected,frameId:point&&experimentRef.current&&research?research.frameId:null,result},now);
       updateCalProgress(now);
       if(c.quality&&c.quality!==previousQuality){
         const q=c.quality;
-        log({kind:'target-quality',index:q.index,count:q.count,spreadPx:Math.round(q.spreadPx),spreadPct:Math.round(q.spreadPct*10)/10,attempts:q.attempts,accepted:q.accepted});
+        log({kind:'target-quality',index:q.index,run:calibrationGeneration.current,window:c.collectedWindow,count:q.count,spreadPx:Math.round(q.spreadPx),spreadPct:Math.round(q.spreadPct*10)/10,attempts:q.attempts,accepted:q.accepted});
       }
       if(c.metrics.length>metricCount){
         const m=c.metrics[c.metrics.length-1];
         log({kind:'validation',index:c.index,medianPx:Number.isFinite(m.medianPx)?Math.round(m.medianPx):null,within18Pct:Math.round(m.within18Pct),count:m.count,pass:m.pass});
         if(c.experiment){const comparison=c.researchMetrics.at(-1)!;log({kind:'research-validation',comparison});}
       }
-      if(result==='next'){setStep(c.index);smoother.current.reset();logTarget(c);}
+      if(result==='next'){setStep(c.index);smoother.current.reset();hybrid.current.reset();logTarget(c);}
       if(result==='passed'||result==='failed')finishCalibration(c,result,now);
     }else if(isCameraSelection(modeRef.current))feed(filtered,valid?point:null,display);
   };
@@ -351,7 +357,7 @@ export function useGazeController() {
         if(expired){setDwell(expired);setCursor(null);}
       }
       if(modeRef.current!=='mouse'&&modeRef.current!=='manual'&&now-lastValid.current>650){setTracking(false);setCursor(null);smoother.current.reset();}
-      if(now-lastResearch.current>650)setResearchFrame(null);
+      if(now-lastResearch.current>350){hybrid.current.reset();if(now-lastResearch.current>650)setResearchFrame(null);}
       if(diagnosticCursor.current){
         if(!focused.current||visualExpired(diagnosticCursor.current,now))clearDiagnosticCursor();
         else setDiagnosticView({estimate:diagnosticCursor.current,age:visualAge(diagnosticCursor.current,now)});

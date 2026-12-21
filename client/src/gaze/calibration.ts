@@ -48,6 +48,9 @@ export class Calibration {
   lastValid: number | null = null;
   samples: number[] = [];
   positions: Point[]=[];
+  windowId=0;
+  collected=false;
+  collectedWindow=0;
   private sampleIds:(number|null)[]=[];
   private researchSamples:(ResearchEstimate|null)[]=[];
   researchMetrics:ResearchComparison[]=[];
@@ -60,7 +63,7 @@ export class Calibration {
   readonly config:CalibrationConfig;
   private lastRecord=-Infinity;
   constructor(now: number,private rawTraining=false,readonly recordLimit?:number,readonly profile:CalibrationProfile='quick',readonly experiment=false) { this.started = now;this.config=CALIBRATION_PROFILES[profile]; }
-  private resetSamples(){this.samples=[];this.positions=[];this.sampleIds=[];this.researchSamples=[];this.firstValid=null;this.lastValid=null;}
+  private resetSamples(){this.windowId++;this.samples=[];this.positions=[];this.sampleIds=[];this.researchSamples=[];this.firstValid=null;this.lastValid=null;}
   expire(now:number){
     if(this.lastValid!==null&&now-this.lastValid>650)this.resetSamples();
   }
@@ -76,6 +79,7 @@ export class Calibration {
   step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => unknown,
     completeTarget?:(target:Point,samples:Point[],index:number,ids:(number|null)[])=>void,research?:ResearchFrame):
   'waiting' | 'next' | 'passed' | 'failed' {
+    this.collected=false;
     if (now - this.started > TARGET_TIMEOUT) {this.failure=this.timeoutMessage();return 'failed';}
     if (now - this.started < this.config.settleMs) return 'waiting';
     const target = targetPoint(this.index,width,height);
@@ -104,6 +108,7 @@ export class Calibration {
     }
     if (this.firstValid === null) this.firstValid=now;
     this.lastValid=now;
+    this.collected=true;this.collectedWindow=this.windowId;
     this.samples.push(Math.hypot(p.x-target.x,p.y-target.y));
     this.positions.push({x:p.x,y:p.y});
     if(this.experiment){this.sampleIds.push(research?.frameId??null);this.researchSamples.push(research?.estimate??null);}
@@ -134,7 +139,8 @@ export class Calibration {
        const comparison={index:this.index-TRAIN.length+1,baseline:{...metric,available:metric.count,medianPx:Number.isFinite(metric.medianPx)?metric.medianPx:null},
         left:compareMethod(this.researchSamples.map(p=>p?.left),target,width,height),
         right:compareMethod(this.researchSamples.map(p=>p?.right),target,width,height),
-        fused:compareMethod(this.researchSamples.map(p=>p?.fused),target,width,height)};
+        fused:compareMethod(this.researchSamples.map(p=>p?.fused),target,width,height),
+        hybrid:compareMethod(this.researchSamples.map(p=>p?.hybrid),target,width,height)};
        this.researchMetrics.push(comparison);
       }
     }

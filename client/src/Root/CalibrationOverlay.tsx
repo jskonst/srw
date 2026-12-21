@@ -8,7 +8,7 @@ export default function CalibrationOverlay({mode,showPreview,step,togglePreview,
       <div className="calibration-actions">
        <button className="calibration-action" aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>
        <button className="calibration-action" onClick={startCalibration}>Начать заново</button>
-       {experiment&&<button className="calibration-action" onClick={toggleResearch}>{showResearch?'Скрыть Л/П/Σ':'Показать Л/П/Σ'}</button>}
+       {experiment&&<button className="calibration-action" onClick={toggleResearch}>{showResearch?'Скрыть Л/П/Σ/Δ':'Показать Л/П/Σ/Δ'}</button>}
        {recordStatus.active&&<button className="calibration-action recording-stop" onClick={()=>endRecording()}>● Стоп записи</button>}
        <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
       </div>

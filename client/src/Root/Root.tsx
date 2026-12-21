@@ -54,7 +54,7 @@ export default function Root(){
     {cameraOn&&provider&&!isCameraSelection(mode)&&<div className="signal-status" data-provider={provider.backend}><strong>CNN: {provider.backend.toUpperCase()}{provider.simd?' SIMD':''} · {provider.threads} поток</strong><span>Проверочный запуск {provider.warmupMs} мс{provider.fallback?' · резервный CPU ('+provider.fallback+')':''}</span></div>}
     {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&!isCameraSelection(mode)&&<section className="research-report">
       <label><input type="checkbox" checked={experiment} onChange={e=>changeExperiment(e.target.checked)}/> Эксперимент: два глаза (только диагностика)</label>
-      {experiment&&<><label><input type="checkbox" checked={showResearch} onChange={toggleResearch}/> Показать оценки Л / П / Σ</label><small>{researchText[researchState]}. {researchSignal}. Л — левый глаз, П — правый, Σ — объединение. Не управляют карточками.</small></>}
+      {experiment&&<><label><input type="checkbox" checked={showResearch} onChange={toggleResearch} aria-label="Показать оценки Л / П / Σ"/> Показать оценки Л / П / Σ / Δ</label><small>{researchText[researchState]}. {researchSignal}. Л — левый глаз, П — правый, Σ — объединение, Δ — CNN + движение глаз. Не управляют карточками.</small></>}
     </section>}
     {experiment&&!isCameraSelection(mode)&&researchMetrics.length>0&&<ResearchReport metrics={researchMetrics}/>}
     {accuracy&&!isCameraSelection(mode)&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
@@ -69,9 +69,9 @@ export default function Root(){
       return direction?<div className={'visual-offscreen '+(estimate.stale?'stale':'')} aria-hidden="true">{direction}<br/>{label}</div>:
        <><span className="cursor diagnostic-cursor" style={{left:estimate.point.x,top:estimate.point.y}} aria-hidden="true"/><div className="visual-offscreen stale" aria-hidden="true">{label}</div></>;
     })()}
-    {experiment&&showResearch&&cameraOn&&focused.current&&researchFrame?.estimate&&(['left','right','fused'] as const).map(method=>{
+    {experiment&&showResearch&&cameraOn&&focused.current&&researchFrame?.estimate&&(['left','right','fused','hybrid'] as const).map(method=>{
       const p=researchFrame.estimate?.[method];if(!p||p.x<0||p.y<0||p.x>=1||p.y>=1)return null;
-      return <span key={method} className={'research-cursor '+method} style={{left:p.x*innerWidth,top:p.y*innerHeight}} aria-hidden="true">{method==='left'?'Л':method==='right'?'П':'Σ'}</span>;
+      return <span key={method} className={'research-cursor '+method} style={{left:p.x*innerWidth,top:p.y*innerHeight}} aria-hidden="true">{method==='left'?'Л':method==='right'?'П':method==='fused'?'Σ':'Δ'}</span>;
     })}
     {cursor&&(gazeActive||cameraOn)&&<span className={'cursor '+(cameraOn&&!isCameraSelection(mode)?'raw-cursor':'')} style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
   </main>;
