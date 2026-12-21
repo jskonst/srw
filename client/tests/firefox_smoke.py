@@ -33,7 +33,7 @@ def check_engine(page, engine, video_id):
     expect(page.locator(".preview-heading")).to_contain_text("Видео работает",timeout=15000)
     assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===window.firefoxTrack")
     page.wait_for_timeout(1000)
-    assert "Ошибка обработки кадра" not in page.locator(".signal-status").inner_text()
+    assert "Ошибка обработки кадра" not in page.locator(".signal-status").first.inner_text()
     page.get_by_role("button",name="Выключить камеру (Esc)").click()
     assert page.evaluate("firefoxTrack.readyState")== "ended"
     print(engine,"synthetic stream processed and released")

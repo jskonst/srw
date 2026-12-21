@@ -20,24 +20,24 @@ export default class FaceLandmarkerClient {
       },
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
-      runningMode: "IMAGE",
+      runningMode: "VIDEO",
       numFaces: 1,
     });
     // Creating the graph alone can succeed when a browser's GL context is
     // unusable (observed headless Firefox). Verify actual detector execution
     // on a blank synthetic image before asking permission or reporting ready.
-    const preflight=this.faceLandmarker.detect(new ImageData(64,64));
+    const preflight=this.faceLandmarker.detectForVideo(new ImageData(64,64),0);
     if(!preflight||!Array.isArray(preflight.faceLandmarks))throw new Error('Face detector preflight failed');
   }
 
-  async processFrame(frame: ImageData): Promise<FaceLandmarkerResult | null> {
+  async processFrame(frame: ImageData,timestamp:number): Promise<FaceLandmarkerResult | null> {
     if (!this.faceLandmarker) {
       console.error("FaceLandmarker is not loaded yet.");
       return null;
     }
 
     let result: FaceLandmarkerResult;
-    result = await this.faceLandmarker.detect(frame);
+    result = await this.faceLandmarker.detectForVideo(frame,Math.max(1,timestamp));
     return result;
   }
 }

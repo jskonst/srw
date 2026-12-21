@@ -258,7 +258,7 @@ def actual_local_tracker(browser,url):
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
 
-EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='frame'){\n       self.lastId=m.id;const point=window.eyePoint;\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point}}),20);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
+EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyePoint=null; window.eyeClosed=false; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,setup:false,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='eye-setup'){self.setup=true;}else if(m.type==='frame'){\n       self.lastId=m.id;const point=self.setup&&!window.eyeClosed?window.eyePoint:null;const eyes={status:!self.setup?'waiting':window.eyeClosed?'closed':'open',count:self.setup?16:0,ready:self.setup,left:.16,right:.12,leftThreshold:.088,rightThreshold:.075,leftBlink:.1,rightBlink:window.eyeClosed?.8:.1};\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point,eyes,signal:window.eyeClosed?'eyes-closed':'eye-setup'}}),20);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
 
 def set_eye_point(page, selector):
     box=page.locator(selector).bounding_box()
@@ -308,6 +308,10 @@ def run_webeye_mock(browser,url):
     page.get_by_role("button",name="Показать камеру").click()
     expect(page.locator(".camera-preview video")).to_be_visible()
     assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===eyeTrack")
+    expect(page.get_by_role("button",name="Калибровка")).to_be_disabled()
+    page.get_by_role("button",name="Настроить открытие глаз").click()
+    page.clock.run_for(300)
+    expect(page.get_by_role("button",name="Калибровка")).to_be_enabled()
     page.get_by_role("button",name="Калибровка").click()
     expect(page.locator(".calibration .camera-preview video")).to_be_visible()
     for i in range(13):
@@ -320,6 +324,13 @@ def run_webeye_mock(browser,url):
     expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
     expect(page.locator(".accuracy")).to_contain_text("WebEyeTrack: Проверка 4/4")
     page.get_by_role("button",name="Включить взгляд").click()
+    set_eye_point(page,"[data-neutral]")
+    page.clock.run_for(600)
+    set_eye_point(page,'[data-gaze-id="drink"]')
+    page.evaluate('window.eyeClosed=true')
+    page.clock.run_for(2000)
+    expect(page.locator('.confirmation')).to_have_count(0)
+    page.evaluate('window.eyeClosed=false')
     set_eye_point(page,"[data-neutral]")
     page.clock.run_for(600)
     set_eye_point(page,'[data-gaze-id="drink"]')
@@ -363,6 +374,9 @@ def actual_webeye_tracker(browser,url):
     expect(page.locator(".camera-preview video")).to_be_visible()
     assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===actualEyeTrack")
     expect(page.locator(".preview-heading")).to_contain_text("Видео работает",timeout=10000)
+    expect(page.get_by_role('button',name='Калибровка')).to_be_disabled()
+    page.get_by_role('button',name='Настроить открытие глаз').click()
+    expect(page.get_by_role('button',name='Калибровка')).to_be_disabled()
     # Actual model has completed its zero-input warmup; synthetic stream does not
     # provide a known human gaze, so never claim calibration accuracy.
     page.wait_for_timeout(600)

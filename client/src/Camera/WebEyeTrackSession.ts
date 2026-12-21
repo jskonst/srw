@@ -1,7 +1,8 @@
+import type {EyeDebug} from '../gaze/eyeOpening';
 import type { Point } from '../gaze/dwell';
-import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode} from './session';
+import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode,type FrameTiming} from './session';
 import {fitAffine,applyAffine,representative,type Affine,type Pair} from '../gaze/affine';
-type Reply={type:'ready'}|{type:'phase';phase:'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
+type Reply={type:'ready'}|{type:'phase';phase:'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
 const MAX_FRAME_AGE=650;
 export class WebEyeTrackSession implements GazeSession {
  readonly rawTraining=true;
@@ -15,11 +16,13 @@ export class WebEyeTrackSession implements GazeSession {
  private busy:{id:number;time:number}|null=null;
  private lastVideoTime=-1;
  private ready=false;
+ private eyeSetupStarted=false;
+ private ignoreThrough=0;
  private cancelInit:(()=>void)|null=null;
  private pairs:Pair[]=[];
  private affine:Affine|null=null;
 
- async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>{
+ async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void):Promise<boolean>{
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new EngineError('camera-permission','unsupported','Для камеры нужен HTTPS или localhost');
   if(typeof Worker==='undefined'||typeof WebAssembly==='undefined'||typeof OffscreenCanvas==='undefined')
     throw new EngineError('worker','unsupported','Браузер не поддерживает Web Worker/WASM/OffscreenCanvas. Попробуйте обновлённый Chromium или WebGazer.');
@@ -79,12 +82,13 @@ export class WebEyeTrackSession implements GazeSession {
     if(m.type!=='point'||this.busy?.id!==m.id)return;
     if(currentPhase==='ready')phase('tracking');
     const age=performance.now()-this.busy.time;this.busy=null;
-    if(age>MAX_FRAME_AGE){onSample(null,'stale',age);return;}
-    if(!m.point){onSample(null,m.signal??'no-estimate',age,m.code);return;}
+    if(m.id<=this.ignoreThrough)return;
+    if(age>MAX_FRAME_AGE){onSample(null,'stale',age,undefined,undefined,m.timing);return;}
+    if(!m.point||!this.eyeSetupStarted||m.eyes?.status!=='open'||!m.eyes.ready){onSample(null,m.point?'eye-setup':m.signal??'no-estimate',age,m.code,m.eyes,m.timing);return;}
     const raw={x:m.point.x+.5,y:m.point.y+.5};
-    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate',age);return;}
+    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate',age,undefined,m.eyes,m.timing);return;}
     const p=this.affine?applyAffine(this.affine,raw):raw;
-    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate',age);
+    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate',age,undefined,m.eyes,m.timing);
    };
    const loop=()=>{
     if(this.stopped)return;
@@ -103,6 +107,7 @@ export class WebEyeTrackSession implements GazeSession {
    phase('ready');this.raf=requestAnimationFrame(loop);return true;
   }catch(e){if(this.stopped)return false;this.stop();throw e;}
  }
+ beginEyeSetup(){if(this.stopped)return;this.eyeSetupStarted=true;this.ignoreThrough=this.serial;this.affine=null;this.pairs=[];this.worker?.postMessage({type:'eye-setup'});}
  getStream(){return this.stream;}
  record(_target:Point){} // training uses only completed target coordinates, not eye images
  async clear(){this.pairs=[];this.affine=null;}

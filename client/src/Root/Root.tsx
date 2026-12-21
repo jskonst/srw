@@ -1,3 +1,5 @@
+import type {EyeDebug} from '../gaze/eyeOpening';
+import type {FrameTiming} from '../Camera/session';
 import { useEffect, useRef, useState } from 'react';
 import ActionCard, { type Card } from '../Card/ActionCard';
 import { CameraSession } from '../Camera/Camera';
@@ -106,6 +108,13 @@ export default function Root() {
   const calibratedRef=useRef(false);
   const [tracking,setTracking]=useState(false);
   const monitor=useRef(new SignalMonitor());
+  const [eyes,setEyes]=useState<EyeDebug|null>(null);
+  const eyeReady=useRef(false);
+  const eyesRef=useRef<EyeDebug|null>(null);
+  const frameStats=useRef<{timing?:FrameTiming;latency?:number}|null>(null);
+  const [frameStatsView,setFrameStatsView]=useState<typeof frameStats.current>(null);
+  const [eyeSetup,setEyeSetup]=useState(false);
+  const setupSince=useRef(0);
   const [diagnostic,setDiagnostic]=useState(initialSignal);
   const lastDiagnosticUpdate=useRef(0);
   const [showPreview,setShowPreview]=useState(false);
@@ -130,7 +139,7 @@ export default function Root() {
   const stop=(reason='Камера выключена. Выбор возможен вручную.',preserveError=false)=>{
     camera.current?.stop(); camera.current=null; calibration.current=null;
     invalidate(); resetDwell();setChoice(null);setTracking(false);lastValid.current=0;
-    monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setShowPreview(false);
+    monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setShowPreview(false);eyeReady.current=false;eyesRef.current=null;setEyes(null);setEyeSetup(false);setupSince.current=0;frameStats.current=null;setFrameStatsView(null);
     mousePoint.current=null;lastSample.current=null;if(!preserveError)setPhase('stopped');updateMode('manual');setMessage(reason);
   };
   const pause=(reason='Управление взглядом на паузе. Для продолжения нажмите кнопку вручную.')=>{
@@ -169,8 +178,9 @@ export default function Root() {
     setDwell(result);
     if(result.activation)activateRef.current(result.activation);
   }
-  const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate',latencyMs?:number,errorCode?:ErrorCode)=>{
+  const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate',latencyMs?:number,errorCode?:ErrorCode,eyeDebug?:EyeDebug,timing?:FrameTiming)=>{
     const now=performance.now();
+    if(trackerRef.current==='webeyetrack'){frameStats.current={timing,latency:latencyMs};eyesRef.current=eyeDebug??null;if(eyeDebug?.ready&&!eyeReady.current){eyeReady.current=true;setEyeSetup(false);setMessage('Открытие глаз настроено. Теперь пройдите калибровку 9+4 точки.');}}
     const valid=validPoint(point,innerWidth,innerHeight);
     if(valid){lastValid.current=now;setTracking(true);}
     else setTracking(false);
@@ -182,7 +192,7 @@ export default function Root() {
     lastSample.current=now;
     log({kind:'sample',signal:actualSignal,raw:normalized(point,innerWidth,innerHeight),filtered:normalized(filtered,innerWidth,innerHeight),
       intervalMs,target:calibration.current?calibration.current.index+1:null,targetSamples:calibration.current?.samples.length??0,targetRecords:calibration.current?.recorded??0,
-      ...(Number.isFinite(latencyMs)?{latencyMs:Math.round(latencyMs!)}:{}),...(errorCode?{errorCode}:{})},now);
+      ...(Number.isFinite(latencyMs)?{latencyMs:Math.round(latencyMs!)}:{}),...(errorCode?{errorCode}:{}),...(eyeDebug?{eyes:eyeDebug}:{}),...(timing?{timing}:{})},now);
     // Always show a real current estimate in setup/calibration, explicitly
     // uncalibrated. Never invent or clamp a point when no estimate exists.
     if(modeRef.current!=='gaze'&&modeRef.current!=='mouse')setCursor(display);
@@ -221,17 +231,21 @@ export default function Root() {
     const session:GazeSession=trackerRef.current==='webeyetrack'?new WebEyeTrackSession():new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
     resetDwell();invalidate();setChoice(null);lastSample.current=null;monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setMessage('Загрузка локальной модели и запрос камеры. Микрофон не запрашивается.');
     try{
-      const ok=await session.start((p,signal,latency,code)=>{if(camera.current===session)receiveRef.current(p,signal,latency,code);},
+      const ok=await session.start((p,signal,latency,code,eyes,timing)=>{if(camera.current===session)receiveRef.current(p,signal,latency,code,eyes,timing);},
         (message,code)=>{if(camera.current===session){setPhase(phaseRef.current,code??'unknown');stop(message,true);}},
         phase=>{if(camera.current===session)setPhase(phase);});
-      if(ok&&camera.current===session){updateMode('camera-ready');setMessage('Камера включена. Откройте предпросмотр, разместите лицо по центру кадра и начните калибровку.');}
+      if(ok&&camera.current===session){updateMode('camera-ready');setMessage(session.beginEyeSetup?'Камера включена. Сначала настройте открытие глаз, затем калибровку.':'Камера включена. Откройте предпросмотр, разместите лицо по центру кадра и начните калибровку.');}
     }catch(error){
       if(camera.current===session){setPhase(error instanceof EngineError?error.phase:phaseRef.current,error instanceof EngineError?error.code:'unknown');stop(error instanceof Error?'Камера недоступна: '+error.message:'Камера недоступна.',true);}
     }finally{setStarting(false);}
   }
+  function startEyeSetup(){
+    const session=camera.current;if(!session?.beginEyeSetup||!['camera-ready','camera-paused','gaze'].includes(modeRef.current))return;
+    pause('Смотрите естественно на центр экрана, не нужно специально моргать или широко открывать глаза.');invalidate();eyesRef.current=null;setEyes(null);eyeReady.current=false;setEyeSetup(true);setupSince.current=performance.now();session.beginEyeSetup();
+  }
   async function startCalibration(){
     const session=camera.current;
-    if(!session||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
+    if(!session||(session.beginEyeSetup&&!eyeReady.current)||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
     invalidate();resetDwell();setChoice(null);updateMode('calibrating');
     calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0});setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
     try{
@@ -273,7 +287,8 @@ export default function Root() {
         lastDiagnosticUpdate.current=now;
         recorder.current.tick(now);const nextRecord=recorder.current.status(now);setRecordStatus(prev=>prev.active===nextRecord.active&&prev.count===nextRecord.count&&prev.elapsedMs===nextRecord.elapsedMs&&prev.reason===nextRecord.reason?prev:nextRecord);
         if(camera.current){
-          const snap=monitor.current.snapshot(now);setDiagnostic(snap);updateCalProgress(now);
+          const snap=monitor.current.snapshot(now);setDiagnostic(snap);setEyes(snap.signal==='stale'?null:eyesRef.current);setFrameStatsView(frameStats.current);updateCalProgress(now);
+          if(setupSince.current&&!eyeReady.current&&now-setupSince.current>20000){setupSince.current=0;setEyeSetup(false);setMessage('Настройка не завершена. Проверьте видимость обоих глаз, положение и свет; нажмите настройку повторно.');}
           setPhaseElapsed(Math.max(0,Math.floor((now-phaseSince.current)/1000)));
           log({kind:'signal',signal:snap.signal,fps:snap.fps,valid:snap.valid,total:snap.total},now);
         }
@@ -310,7 +325,8 @@ export default function Root() {
         <option value="webgazer">WebGazer (базовый)</option><option value="webeyetrack">WebEyeTrack (эксперимент)</option>
       </select></label>
       {!cameraOn && <button onClick={startCamera} disabled={starting}>Включить камеру</button>}
-      {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'}>Калибровка</button>}
+      {cameraOn && mode!=='starting' && trackerId==='webeyetrack'&&mode!=='calibrating'&&<button onClick={startEyeSetup}>{eyeSetup?'Повторить настройку глаз':'Настроить открытие глаз'}</button>}
+      {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'||(trackerId==='webeyetrack'&&!eyeReady.current)}>Калибровка</button>}
       {cameraOn&&<button aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>}
       {cameraOn && calibrated && mode!=='gaze' && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
       {gazeActive && <button onClick={()=>pause()}>Пауза</button>}
@@ -340,6 +356,7 @@ export default function Root() {
       <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. WebEyeTrack сохраняет собственную фильтрацию.</p>
     </details>
     {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
+    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
     {accuracy&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
     {pending ? <section className="confirmation" aria-label="Подтверждение">
@@ -367,6 +384,7 @@ export default function Root() {
       <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length}</strong><br/>Смотрите на жёлтую точку. Голубое кольцо — оценка взгляда, не кнопка. Проверка всегда по исходной оценке.</div>
       <div className="calibration-debug" data-signal={diagnostic.signal}>
         <strong>{signalText(diagnostic.signal)}</strong>
+        {trackerId==='webeyetrack'&&<span>Левый глаз: {eyes?.left?.toFixed(3)??'—'} / {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / {eyes?.rightThreshold?.toFixed(3)??'—'}</span>}
         <span>{Math.min(calProgress.samples,REQUIRED_SAMPLES)}/{REQUIRED_SAMPLES} измерений · {Math.round(calProgress.continuous)} / {SAMPLE_SPAN_MS} мс · осталось {calProgress.remaining} с</span>
         {step<TRAIN.length&&calProgress.limit>0&&<span>Образцы WebGazer: {calProgress.recorded}/{calProgress.limit}</span>}
         <progress value={Math.min(calProgress.samples,REQUIRED_SAMPLES)} max={REQUIRED_SAMPLES} aria-label="Прогресс измерений"/>

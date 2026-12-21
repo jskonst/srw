@@ -1,5 +1,6 @@
+import type {EyeDebug} from './eyeOpening';
 import type {Point} from './dwell';
-import type {EngineId,Signal,EnginePhase,ErrorCode} from '../Camera/session';
+import type {EngineId,Signal,EnginePhase,ErrorCode,FrameTiming} from '../Camera/session';
 import type {SmoothProfile} from './smoothing';
 export type RecordMode='manual'|'mouse'|'starting'|'camera-ready'|'calibrating'|'camera-paused'|'gaze';
 export const RECORD_DURATION_MS=180000;
@@ -23,7 +24,7 @@ export function normalized(p:Point|null,width:number,height:number):Point|null{
 }
 type EventBase={engine:EngineId;mode:RecordMode};
 export type DiagnosticEvent=
- |(EventBase&{kind:'sample';signal:Signal;raw:Point|null;filtered:Point|null;intervalMs:number|null;target:number|null;targetSamples:number;targetRecords:number;latencyMs?:number;errorCode?:ErrorCode})
+ |(EventBase&{kind:'sample';signal:Signal;raw:Point|null;filtered:Point|null;intervalMs:number|null;target:number|null;targetSamples:number;targetRecords:number;latencyMs?:number;errorCode?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming})
  |(EventBase&{kind:'state';phase?:EnginePhase;errorCode?:ErrorCode;previous?:RecordMode})
  |(EventBase&{kind:'switch';to:EngineId})
  |(EventBase&{kind:'target';index:number;target:Point;recorded:number;samples:number})
@@ -66,7 +67,7 @@ export class GazeRecorder {
  clear(){this.began=null;this.end=null;this.reason=null;this.rows=[];this.capabilities=null;}
  serialize(now:number):string|null{
   this.tick(now);if(this.began===null||this.active)return null;
-  return JSON.stringify({schema:'srw-gaze-diagnostic-v1',privacy:'Personal gaze coordinates; local recording only. No audio, video, text or face landmarks.',
+  return JSON.stringify({schema:'srw-gaze-diagnostic-v1',privacy:'Personal gaze coordinates; local recording only. No audio, video, text or face landmarks; optional eye opening ratios and blink scores.',
    capabilities:this.capabilities,limits:{durationMs:this.maxDuration,records:this.maxRecords},status:this.status(now),events:this.rows},null,2);
  }
 }

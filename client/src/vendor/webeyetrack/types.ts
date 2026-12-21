@@ -26,6 +26,7 @@ export interface GazeResult {
   metric_transform: Matrix; // [4, 4]
 
   // Gaze state (blinking)
+  eyeDebug: import("../../gaze/eyeOpening").EyeDebug;
   gazeState: 'open' | 'closed';
 
   // PoG (normalized screen coordinates)
