@@ -9,7 +9,8 @@ export const TARGETS = [...TRAIN, ...VERIFY];
 export const SETTLE_MS = 800;
 export const REQUIRED_SAMPLES = 9;
 export const SAMPLE_SPAN_MS = 1100;
-export const TARGET_TIMEOUT = 18000;
+export const TARGET_TIMEOUT = 25000;
+export const RECORD_INTERVAL_MS=160;
 export const targetPoint = (index: number, width: number, height: number): Point =>
   ({x: TARGETS[index][0] * width, y: TARGETS[index][1] * height});
 
@@ -36,15 +37,20 @@ export class Calibration {
   validation: boolean[] = [];
   metrics:Metric[]=[];
   failure:string|null=null;
-  constructor(now: number,private rawTraining=false) { this.started = now; }
+  recorded=0;
+  private lastRecord=-Infinity;
+  constructor(now: number,private rawTraining=false,readonly recordLimit?:number) { this.started = now; }
   private resetSamples(){this.samples=[];this.positions=[];this.firstValid=null;this.lastValid=null;}
+  expire(now:number){
+    if(this.lastValid!==null&&now-this.lastValid>650)this.resetSamples();
+  }
   summary(){
     if(!this.metrics.length)return '';
     const error=median(this.metrics.map(m=>m.medianPx));
     const passed=this.metrics.filter(m=>m.pass).length;
     return 'Проверка '+passed+'/'+this.metrics.length+' точек; медианная ошибка '+Math.round(error)+' px.';
   }
-  step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => void,
+  step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => unknown,
     completeTarget?:(target:Point,samples:Point[],index:number)=>void):
   'waiting' | 'next' | 'passed' | 'failed' {
     if (now - this.started > TARGET_TIMEOUT) return 'failed';
@@ -52,7 +58,13 @@ export class Calibration {
     const target = targetPoint(this.index,width,height);
     const training = this.index < TRAIN.length;
     // Before the first model estimate exists, WebGazer records the newest available eye features.
-    if (training) record(target);
+    if(training){
+      if(this.recordLimit===undefined)record(target);
+      else if(this.recorded<this.recordLimit&&now-this.lastRecord>=RECORD_INTERVAL_MS){
+        this.lastRecord=now;
+        if(record(target)===true)this.recorded++;
+      }
+    }
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
         (!(training&&this.rawTraining)&&(p.x < 0 || p.y < 0 || p.x >= width || p.y >= height))) {
       this.resetSamples();return 'waiting';
@@ -64,7 +76,8 @@ export class Calibration {
     this.lastValid=now;
     this.samples.push(Math.hypot(p.x-target.x,p.y-target.y));
     this.positions.push({x:p.x,y:p.y});
-    if (this.samples.length < REQUIRED_SAMPLES || now-this.firstValid < SAMPLE_SPAN_MS) return 'waiting';
+    if (this.samples.length < REQUIRED_SAMPLES || now-this.firstValid < SAMPLE_SPAN_MS ||
+        (training&&this.recordLimit!==undefined&&this.recorded<this.recordLimit)) return 'waiting';
     if(training){
       try{completeTarget?.(target,this.positions,this.index);}catch(error){
         this.failure=error instanceof Error?error.message:'Не удалось откалибровать модель';
@@ -75,7 +88,7 @@ export class Calibration {
       this.metrics.push(metric);this.validation.push(metric.pass);
     }
     this.index++;
-    this.started=now;this.resetSamples();
+    this.started=now;this.resetSamples();this.recorded=0;this.lastRecord=-Infinity;
     if (this.index < TARGETS.length) return 'next';
     return this.validation.length === VERIFY.length && this.validation.every(Boolean) ? 'passed':'failed';
   }

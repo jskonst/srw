@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import ActionCard, { type Card } from '../Card/ActionCard';
 import { CameraSession } from '../Camera/Camera';
 import { WebEyeTrackSession } from '../Camera/WebEyeTrackSession';
-import type { EngineId,GazeSession } from '../Camera/session';
+import CameraPreview from '../Camera/CameraPreview';
+import type { EngineId,GazeSession,Signal } from '../Camera/session';
 import { Dwell, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
-import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT } from '../gaze/calibration';
+import { SignalMonitor,initialSignal,signalText } from '../gaze/diagnostic';
+import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT,REQUIRED_SAMPLES,SAMPLE_SPAN_MS } from '../gaze/calibration';
 
 const CARDS: Card[] = [
   {id:'drink',label:'Пить',phrase:'Я хочу пить',icon:'💧'},
@@ -64,6 +66,17 @@ export default function Root() {
   const [calibrated,setCalibrated]=useState(false);
   const calibratedRef=useRef(false);
   const [tracking,setTracking]=useState(false);
+  const monitor=useRef(new SignalMonitor());
+  const [diagnostic,setDiagnostic]=useState(initialSignal);
+  const lastDiagnosticUpdate=useRef(0);
+  const [showPreview,setShowPreview]=useState(false);
+  const [calProgress,setCalProgress]=useState({samples:0,recorded:0,limit:0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0});
+  const updateCalProgress=(now:number)=>{
+    const c=calibration.current;
+    if(c){c.expire(now);setCalProgress({samples:c.samples.length,recorded:c.recorded,limit:c.recordLimit??0,
+      remaining:Math.max(0,Math.ceil((TARGET_TIMEOUT-(now-c.started))/1000)),
+      continuous:c.firstValid===null?0:Math.min(SAMPLE_SPAN_MS,Math.max(0,now-c.firstValid))});}
+  };
   const lastValid=useRef(0);
   const mousePoint=useRef<Point|null>(null);
   const [cursor,setCursor]=useState<Point|null>(null);
@@ -78,6 +91,7 @@ export default function Root() {
   const stop=(reason='Камера выключена. Выбор возможен вручную.')=>{
     camera.current?.stop(); camera.current=null; calibration.current=null;
     invalidate(); resetDwell();setChoice(null);setTracking(false);lastValid.current=0;
+    monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setShowPreview(false);
     mousePoint.current=null;updateMode('manual');setMessage(reason);
   };
   const pause=(reason='Управление взглядом на паузе. Для продолжения нажмите кнопку вручную.')=>{
@@ -113,17 +127,22 @@ export default function Root() {
     setDwell(result);
     if(result.activation)activateRef.current(result.activation);
   }
-  const receive=(point:Point|null)=>{
+  const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate')=>{
     const now=performance.now();
     const valid=validPoint(point,innerWidth,innerHeight);
     if(valid){lastValid.current=now;setTracking(true);}
     else setTracking(false);
+    monitor.current.add(now,valid?'estimate':point?'out-of-screen':signal,valid);
+    // Always show a real current estimate in setup/calibration, explicitly
+    // uncalibrated. Never invent or clamp a point when no estimate exists.
+    if(modeRef.current!=='gaze'&&modeRef.current!=='mouse')setCursor(valid?point:null);
     if(modeRef.current==='calibrating' && calibration.current){
       const c=calibration.current;
       const session=camera.current;
       const sample=session?.rawTraining&&c.index<TRAIN.length?point:(valid?point:null);
       const result=c.step(now,sample,innerWidth,innerHeight,p=>session?.record(p),
         (target,samples,index)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight));
+      updateCalProgress(now);
       if(result==='next')setStep(c.index);
       if(result==='passed'||result==='failed'){
         calibration.current=null;
@@ -131,7 +150,11 @@ export default function Root() {
           calibratedRef.current=true;setCalibrated(true);
           updateMode('camera-paused');setAccuracy(c.summary());setMessage('Проверка 4 точек пройдена. Для начала выбора включите управление взглядом.');
         }else{
-          invalidate();setAccuracy(c.summary());updateMode('camera-paused');setMessage(c.failure||'Проверка точности не пройдена. Поправьте свет и положение камеры; повторите калибровку.');
+          invalidate();setAccuracy(c.summary());updateMode('camera-paused');
+          const detail=c.index>=TARGETS.length?'Проверка четырёх точек не пройдена: ошибка слишком велика.':
+            'Точка '+(c.index+1)+'/13: '+c.samples.length+'/'+REQUIRED_SAMPLES+' измерений'+
+            (c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(monitor.current.snapshot(now).signal);
+          setMessage(c.failure||('Калибровка не пройдена. '+detail+' Поправьте свет и положение камеры; повторите.'));
         }
       }
     }else if(modeRef.current==='gaze')feed(valid?point:null);
@@ -141,27 +164,31 @@ export default function Root() {
   async function startCamera(){
     if(starting||camera.current)return;
     const session:GazeSession=trackerRef.current==='webeyetrack'?new WebEyeTrackSession():new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
-    resetDwell();invalidate();setChoice(null);setMessage('Разрешите доступ к камере. Микрофон не запрашивается.');
+    resetDwell();invalidate();setChoice(null);monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setMessage('Загрузка локальной модели и запрос камеры. Микрофон не запрашивается.');
     try{
-      const ok=await session.start(p=>{if(camera.current===session)receiveRef.current(p);},message=>{if(camera.current===session)stop(message);});
-      if(ok&&camera.current===session){updateMode('camera-ready');setMessage('Камера включена. Смотрите на экран; начните калибровку вручную.');}
+      const ok=await session.start((p,signal)=>{if(camera.current===session)receiveRef.current(p,signal);},message=>{if(camera.current===session)stop(message);});
+      if(ok&&camera.current===session){updateMode('camera-ready');setMessage('Камера включена. Откройте предпросмотр, разместите лицо по центру кадра и начните калибровку.');}
     }catch(error){
       if(camera.current===session)stop(error instanceof Error?'Камера недоступна: '+error.message:'Камера недоступна.');
     }finally{setStarting(false);}
   }
   async function startCalibration(){
     const session=camera.current;
-    if(!session||!['camera-ready','camera-paused','gaze'].includes(modeRef.current))return;
+    if(!session||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
     invalidate();resetDwell();setChoice(null);updateMode('calibrating');
-    setStep(0);setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
+    calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0});setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
     try{
       await session.clear();
-      if(camera.current===session&&modeRef.current==='calibrating')calibration.current=new Calibration(performance.now(),!!session.rawTraining);
+      if(camera.current===session&&modeRef.current==='calibrating')calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit);
     }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
   }
   function enableGaze(){
     if(!camera.current||!calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
     resetDwell();setChoice(null);updateMode('gaze');setMessage('Смотрите сначала на нейтральную полосу, затем на карточку.');
+  }
+  function togglePreview(next:boolean){
+    if(modeRef.current==='gaze')pause('Предпросмотр изменён. Выбор на паузе; для продолжения включите взгляд вручную.');
+    setShowPreview(next);
   }
   function switchTracker(next:EngineId){
     if(next===trackerRef.current)return;
@@ -181,9 +208,14 @@ export default function Root() {
         const expired=engine.current.expire(now);
         if(expired){setDwell(expired);setCursor(null);}
       }
-      if(now-lastValid.current>650)setTracking(false);
+      if(modeRef.current!=='mouse'&&modeRef.current!=='manual'&&now-lastValid.current>650){setTracking(false);setCursor(null);}
+      if(now-lastDiagnosticUpdate.current>=200){
+        lastDiagnosticUpdate.current=now;
+        if(camera.current){setDiagnostic(monitor.current.snapshot(now));updateCalProgress(now);}
+      }
       if(modeRef.current==='calibrating'&&calibration.current&&now-calibration.current.started>TARGET_TIMEOUT){
-        invalidate();pause('Калибровка прервана: нет стабильного сигнала. Поправьте камеру и повторите.');
+        const c=calibration.current;const snap=monitor.current.snapshot(now);
+        invalidate();pause('Калибровка остановлена: точка '+(c.index+1)+'/13, '+c.samples.length+'/'+REQUIRED_SAMPLES+' измерений'+(c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(snap.signal)+' Проверьте кадр и повторите калибровку.');
       }
     },80);
     const move=(e:PointerEvent)=>{if(modeRef.current==='mouse')mousePoint.current={x:e.clientX,y:e.clientY};};
@@ -214,6 +246,7 @@ export default function Root() {
       </select></label>
       {!cameraOn && <button onClick={startCamera} disabled={starting}>Включить камеру</button>}
       {cameraOn && mode!=='starting' && <button onClick={startCalibration} disabled={mode==='calibrating'}>Калибровка</button>}
+      {cameraOn&&<button aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>}
       {cameraOn && calibrated && mode!=='gaze' && mode!=='calibrating' && <button className="primary" onClick={enableGaze}>Включить взгляд</button>}
       {gazeActive && <button onClick={()=>pause()}>Пауза</button>}
       <button onClick={mouseMode} disabled={cameraOn||mode==='mouse'||starting}>Тренировка мышью</button>
@@ -224,6 +257,7 @@ export default function Root() {
       </select></label>
     </div>
     <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
+    {cameraOn&&<div className="signal-status" data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
     {accuracy&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
     {pending ? <section className="confirmation" aria-label="Подтверждение">
@@ -240,11 +274,23 @@ export default function Root() {
     </section>
     <footer>Исследовательский прототип. Не является медицинским устройством, вызовом помощи или единственным способом общения. Сообщения остаются на этом экране. Кадры и калибровка не отправляются на сервер. <a href="./licenses/index.html">Исходники и лицензии</a>.</footer>
     </div>
-    {cursor&&gazeActive&&<span className="cursor" style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
-    {mode==='calibrating'&&<div className="calibration" role="dialog" aria-modal="true" aria-label="Калибровка взгляда">
-      <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
-      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length}</strong><br/>Смотрите на светлую точку, не нажимайте.</div>
+    {cameraOn&&showPreview&&mode!=='calibrating'&&<CameraPreview session={camera.current} onHide={()=>togglePreview(false)}/>}
+    {mode==='calibrating'&&<div className={'calibration '+(showPreview?(TARGETS[step][0]>.65?'preview-left':'preview-right'):'')} role="dialog" aria-modal="true" aria-label="Калибровка взгляда">
+      <div className="calibration-actions">
+       <button className="calibration-action" aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>
+       <button className="calibration-action" onClick={startCalibration}>Начать заново</button>
+       <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
+      </div>
+      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length}</strong><br/>Смотрите на жёлтую точку. Голубое кольцо — оценка взгляда, не кнопка.</div>
+      <div className="calibration-debug" data-signal={diagnostic.signal}>
+        <strong>{signalText(diagnostic.signal)}</strong>
+        <span>{Math.min(calProgress.samples,REQUIRED_SAMPLES)}/{REQUIRED_SAMPLES} измерений · {Math.round(calProgress.continuous)} / {SAMPLE_SPAN_MS} мс · осталось {calProgress.remaining} с</span>
+        {step<TRAIN.length&&calProgress.limit>0&&<span>Образцы WebGazer: {calProgress.recorded}/{calProgress.limit}</span>}
+        <progress value={Math.min(calProgress.samples,REQUIRED_SAMPLES)} max={REQUIRED_SAMPLES} aria-label="Прогресс измерений"/>
+      </div>
       <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}/>
+      {showPreview&&<CameraPreview session={camera.current} side={TARGETS[step][0]>.65?'left':'right'} onHide={()=>togglePreview(false)}/>}
     </div>}
+    {cursor&&(gazeActive||cameraOn)&&<span className={'cursor '+(cameraOn&&mode!=='gaze'?'raw-cursor':'')} style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
   </main>;
 }
