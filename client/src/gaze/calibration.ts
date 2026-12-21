@@ -82,11 +82,13 @@ export class Calibration {
     const training = this.index < TRAIN.length;
     // Before the first model estimate exists, WebGazer records the newest available eye features.
     if(training){
+      try{
       if(this.recordLimit===undefined)record(target);
       else if(this.recorded<this.recordLimit&&now-this.lastRecord>=this.config.recordIntervalMs){
         this.lastRecord=now;
         if(record(target)===true)this.recorded++;
       }
+      }catch{this.failure='Не удалось записать образец калибровки. Повторите настройку.';this.resetSamples();return 'failed';}
     }
     // WebGazer's model changes during feature recording; only evaluate the
     // precise window after all five balanced training records are present.
