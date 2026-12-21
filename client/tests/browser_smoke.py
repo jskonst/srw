@@ -94,6 +94,7 @@ def run(browser, url):
     page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
     page.clock.install()
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     expect(page.get_by_role("heading",name="Доска общения")).to_be_visible()
     expect(page.get_by_label('Режим выбора')).to_have_value('direct')
     expect(page.get_by_role('combobox',name='Движок взгляда')).to_have_value('webeyetrack')
@@ -252,6 +253,7 @@ def actual_local_tracker(browser,url):
         else: outside.append(route.request.url); route.abort()
     page.route("**/*",route_local)
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     page.get_by_role("combobox",name="Движок взгляда").select_option("webgazer")
     page.get_by_role("button",name="Включить камеру").click()
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=45000)
@@ -292,6 +294,7 @@ def run_webeye_mock(browser,url):
     page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
     page.clock.install()
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     select=page.get_by_role("combobox",name="Движок взгляда")
     expect(select).to_have_value("webeyetrack")
     page.get_by_label("Режим выбора").select_option("confirm")
@@ -482,6 +485,7 @@ def run_precise(browser,url,engine):
     else:page.route("**/vendor/webgazer/webgazer.js",lambda route:route.fulfill(body=MOCK_SCRIPT,content_type="text/javascript"))
     page.clock.install()
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     select=page.get_by_role("combobox",name="Движок взгляда")
     select.select_option(engine)
     start_log(page)
@@ -551,6 +555,7 @@ def run_binocular_mock(browser,url):
     page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
     page.clock.install()
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     select=page.get_by_role("combobox",name="Движок взгляда")
     select.select_option("webeyetrack")
     start_log(page)
@@ -688,6 +693,7 @@ def actual_webeye_tracker(browser,url,force_cpu=False):
         else: outside.append(route.request.url); route.abort()
     page.route("**/*",route_local)
     page.goto(url)
+    page.get_by_label("Расположение карточек").select_option("classic")
     start_log(page)
     select=page.get_by_role("combobox",name="Движок взгляда")
     select.select_option("webeyetrack")
@@ -772,6 +778,74 @@ def run_cancelled_permission(browser,url):
     context.close()
     print("cancelled permission / late stream / new session ownership / ended track passed")
 
+
+def run_central(browser,url,practice=False):
+    width,height=(390,844) if practice else (1280,920)
+    context=browser.new_context(viewport={"width":width,"height":height},permissions=["camera"])
+    page=context.new_page()
+    page.add_init_script(EYE_WORKER_MOCK)
+    page.clock.install()
+    page.goto(url)
+    expect(page.get_by_label("Расположение карточек")).to_have_value("central")
+    expect(page.get_by_label("Режим выбора")).to_have_value("direct")
+    page.get_by_role("button",name="Включить камеру").click()
+    expect(page.get_by_role("button",name="Настроить открытие глаз")).to_be_visible(timeout=15000)
+    page.get_by_role("button",name="Настроить открытие глаз").click()
+    page.clock.run_for(300)
+    page.get_by_role("button",name="Калибровка").click()
+    for i in range(13):
+        expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
+        set_eye_point(page,".calibration-target")
+        if practice and i==9:
+            # One independent target has a large error; still no real output.
+            page.evaluate("window.eyePoint={x:.18+.65*.7+.08*.33-.5,y:.08+.05*.7+.72*.33-.5}")
+        for _ in range(40):
+            page.clock.run_for(100)
+            label=page.locator(".calibration-caption")
+            if not label.count() or f"{i+1}/13" not in label.inner_text():break
+    expect(page.locator(".accuracy")).to_contain_text("Проверка "+("3/4" if practice else "4/4"))
+    if practice:
+        expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+        page.get_by_role("button",name="Тренировка взглядом (без сообщений)").click()
+    else:page.get_by_role("button",name="Включить взгляд").click()
+    expect(page.locator(".central-arena")).to_be_visible()
+    for i in range(4):
+        box=page.locator(".central-slot.slot-"+str(i)).bounding_box()
+        x=(box["x"]+box["width"]/2)/width;y=(box["y"]+box["height"]/2)/height
+        assert abs(x-[.25,.75,.25,.75][i])<.01 and abs(y-[.33,.33,.70,.70][i])<.01
+        assert box["x"]>0 and box["y"]>0 and box["x"]+box["width"]<width and box["y"]+box["height"]<height
+    first="practice-1" if practice else "drink"
+    set_eye_point(page,f'[data-gaze-id="{first}"]')
+    page.clock.run_for(2300)
+    if practice:expect(page.locator("[data-practice-count]")).to_have_text("0")
+    else:expect(page.locator(".central-message strong")).to_have_text("—")
+    set_eye_point(page,"[data-neutral]");page.clock.run_for(800)
+    set_eye_point(page,f'[data-gaze-id="{first}"]');page.clock.run_for(2300)
+    if practice:expect(page.locator("[data-practice-count]")).to_have_text("1")
+    else:expect(page.locator(".central-message strong")).to_have_text("Я хочу пить")
+    # Navigation uses exactly the same latch; remaining on More cannot advance twice.
+    set_eye_point(page,"[data-neutral]");page.clock.run_for(800)
+    set_eye_point(page,'[data-gaze-id="more"]');page.clock.run_for(2300)
+    expect(page.locator(".central-header")).to_contain_text("Группа 2/4")
+    page.clock.run_for(2500)
+    expect(page.locator(".central-header")).to_contain_text("Группа 2/4")
+    if practice:
+        expect(page.locator("[data-practice-count]")).to_have_text("1")
+        expect(page.locator(".central-message")).to_contain_text("без сообщений и озвучивания")
+    else:expect(page.locator(".central-message strong")).to_have_text("Я хочу пить")
+    for group in (3,4,1):
+        set_eye_point(page,"[data-neutral]");page.clock.run_for(800)
+        set_eye_point(page,'[data-gaze-id="more"]');page.clock.run_for(2300)
+        expect(page.locator(".central-header")).to_contain_text(f"Группа {group}/4")
+    set_eye_point(page,"[data-neutral]");page.clock.run_for(800)
+    set_eye_point(page,'[data-gaze-id="pause"]');page.clock.run_for(2300)
+    expect(page.locator(".central-arena")).to_have_count(0)
+    expect(page.locator(".indicator")).to_have_text("Камера / настройка")
+    page.keyboard.press("Escape")
+    expect(page.locator(".indicator")).to_have_text("Ручной режим")
+    context.close()
+    print("central 2x2",width,height,"isolated practice" if practice else "direct selection","group navigation / latch / pause passed")
+
 if __name__=="__main__":
     with sync_playwright() as pw:
         options={"args":["--no-sandbox","--disable-dev-shm-usage","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
@@ -784,6 +858,8 @@ if __name__=="__main__":
                     threading.Thread(target=server.serve_forever,daemon=True).start()
                     url=f"http://127.0.0.1:{server.server_port}{prefix}"
                     try:
+                        run_central(browser,url)
+                        run_central(browser,url,practice=True)
                         run_cancelled_permission(browser,url)
                         run(browser,url)
                         actual_local_tracker(browser,url)

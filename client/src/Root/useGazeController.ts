@@ -2,6 +2,7 @@ import type {ResearchFrame,ResearchComparison,ResearchState} from '../gaze/binoc
 import {visualEstimate,visualExpired,visualAge,type VisualEstimate} from '../gaze/visualEstimate';
 import type {EyeDebug} from '../gaze/eyeOpening';
 import type {FrameTiming,ModelProvider} from '../Camera/session';
+import {centralPageCards,centralViewport,CENTRAL_PAGES,type BoardLayout} from './centralLayout';
 import {SessionOwner} from '../Camera/sessionOwner';
 import {inputSample} from '../Camera/sample';
 import { useEffect, useRef, useState } from 'react';
@@ -25,6 +26,11 @@ export function useGazeController() {
   const [pending,setPending]=useState<Card|null>(null);
   const pendingRef=useRef<Card|null>(null);
   const [request,setRequest]=useState('');
+  const [boardLayout,setBoardLayout]=useState<BoardLayout>('central');
+  const layoutRef=useRef<BoardLayout>('central');
+  const [boardPage,setBoardPage]=useState(0);
+  const pageRef=useRef(0);
+  const resetPage=()=>{pageRef.current=0;setBoardPage(0);};
   const [selectionMode,setSelectionMode]=useState<SelectionMode>('direct');
   const selectionModeRef=useRef<SelectionMode>('direct');
   const [practiceEligible,setPracticeEligible]=useState(false);
@@ -152,6 +158,15 @@ export function useGazeController() {
   const activate=(id:string,fromDwell=false)=>{
     if(id==='pause'){pause();return;}
     const current=modeRef.current;
+    if(isCameraSelection(current)&&layoutRef.current==='central'){
+      const allowed=centralPageCards(pageRef.current,current==='gaze-practice',!!pendingRef.current);
+      if(!allowed.some(card=>card?.id===id))return;
+      if(id==='more'){
+        if(fromDwell&&(current==='gaze'?!calibratedRef.current:!practiceEligibleRef.current))return;
+        pageRef.current=(pageRef.current+1)%CENTRAL_PAGES;setBoardPage(pageRef.current);
+        resetDwell();setMessage('Группа изменена. Посмотрите на нейтральную полосу.');return;
+      }
+    }
     // Practice is deliberately separate from messages and speech; even a
     // stray real card ID/confirmation can never publish a phrase here.
     if(current==='gaze-practice'){
@@ -297,14 +312,18 @@ export function useGazeController() {
     setMessage(next==='direct'?'Выбор без подтверждения: фраза сразу появится на экране.':'Выбор с подтверждением: понадобится отдельное подтверждение.');
     recordSettings();
   }
+  function changeLayout(layout:BoardLayout){
+    if(isCameraSelection(modeRef.current))pause();layoutRef.current=layout;setBoardLayout(layout);resetPage();resetDwell();
+  }
+  function viewportReady(){if(layoutRef.current==='central'&&!centralViewport(innerWidth,innerHeight)){setMessage('Слишком маленькое окно для четырёх крупных целей. Увеличьте окно или используйте ручной режим.');return false;}return true;}
   function enablePractice(){
     if(!camera.current.session||!practiceEligibleRef.current||calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
-    resetDwell();setChoice(null);setShowPreview(false);setPracticeCount(0);setPracticeLast('');if('speechSynthesis' in window)speechSynthesis.cancel();updateMode('gaze-practice');
+    if(!viewportReady())return;resetPage();resetDwell();setChoice(null);setShowPreview(false);setPracticeCount(0);setPracticeLast('');if('speechSynthesis' in window)speechSynthesis.cancel();updateMode('gaze-practice');
     setMessage('Только тренировка, без сообщений и озвучивания. Смотрите сначала на нейтральную полосу, затем на пронумерованную цель.');
   }
   function enableGaze(){
     if(!camera.current.session||!calibratedRef.current||!['camera-paused','camera-ready'].includes(modeRef.current))return;
-    resetDwell();setChoice(null);setShowPreview(false);updateMode('gaze');setMessage('Посмотрите на нейтральную полосу, затем удерживайте взгляд на карточке '+(holdRef.current/1000).toLocaleString('ru-RU')+' с. '+(selectionModeRef.current==='direct'?'Фраза появится сразу, без подтверждения.':'Затем подтвердите выбор.'));
+    if(!viewportReady())return;resetPage();resetDwell();setChoice(null);setShowPreview(false);updateMode('gaze');setMessage('Посмотрите на нейтральную полосу, затем удерживайте взгляд на карточке '+(holdRef.current/1000).toLocaleString('ru-RU')+' с. '+(selectionModeRef.current==='direct'?'Фраза появится сразу, без подтверждения.':'Затем подтвердите выбор.'));
   }
   function togglePreview(next:boolean){
     if(isCameraSelection(modeRef.current))pause('Предпросмотр изменён. Выбор на паузе; для продолжения включите взгляд вручную.');
@@ -376,5 +395,5 @@ export function useGazeController() {
   const collectionProgress=Math.min(1,calProgress.samples/calConfig.requiredSamples,calProgress.continuous/calConfig.spanMs);
   const haloPhase=calProgress.settling>0?'settling':calProfile==='precise'&&step<TRAIN.length&&calProgress.limit>0&&calProgress.recorded<calProgress.limit?'recording':'collecting';
   const haloProgress=Math.max(0,Math.min(100,Math.round(100*(haloPhase==='settling'?1-calProgress.settling/calConfig.settleMs:haloPhase==='recording'?calProgress.recorded/calProgress.limit:collectionProgress))));
-  return {mode,cameraOn,gazeActive,practiceActive,trackerId,switchTracker,startCamera,starting,startEyeSetup,eyeSetup,eyeReady,startCalibration,togglePreview,showPreview,calibrated,enableGaze,practiceEligible,enablePractice,pause,mouseMode,stop,selectionMode,changeSelectionMode,hold,holdRef,setHold,resetDwell,calProfile,calProfileRef,setCalProfile,calibratedRef,practiceEligibleRef,camera,setResearchState,invalidate,setMessage,recordSettings,message,tracking,phaseError,startupPhase,phaseElapsed,modeRef,recordStatus,beginRecording,endRecording,downloadRecording,clearRecording,smoothProfile,changeSmooth,showRaw,changeRaw,diagnostic,eyes,frameStatsView,provider,experiment,changeExperiment,showResearch,toggleResearch,researchState,researchSignal,researchMetrics,accuracy,dwell,practiceCount,practiceLast,pending,activate,request,setVoiceMessage,setRequest,autoVoiceRef,setAutoVoice,autoVoice,voiceMessage,step,calProgress,haloPhase,haloProgress,diagnosticView,focused,researchFrame,cursor};
+  return {boardLayout,boardPage,changeLayout,mode,cameraOn,gazeActive,practiceActive,trackerId,switchTracker,startCamera,starting,startEyeSetup,eyeSetup,eyeReady,startCalibration,togglePreview,showPreview,calibrated,enableGaze,practiceEligible,enablePractice,pause,mouseMode,stop,selectionMode,changeSelectionMode,hold,holdRef,setHold,resetDwell,calProfile,calProfileRef,setCalProfile,calibratedRef,practiceEligibleRef,camera,setResearchState,invalidate,setMessage,recordSettings,message,tracking,phaseError,startupPhase,phaseElapsed,modeRef,recordStatus,beginRecording,endRecording,downloadRecording,clearRecording,smoothProfile,changeSmooth,showRaw,changeRaw,diagnostic,eyes,frameStatsView,provider,experiment,changeExperiment,showResearch,toggleResearch,researchState,researchSignal,researchMetrics,accuracy,dwell,practiceCount,practiceLast,pending,activate,request,setVoiceMessage,setRequest,autoVoiceRef,setAutoVoice,autoVoice,voiceMessage,step,calProgress,haloPhase,haloProgress,diagnosticView,focused,researchFrame,cursor};
 }
