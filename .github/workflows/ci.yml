@@ -35,6 +35,8 @@ jobs:
       - run: pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
       - run: python tests/browser_smoke.py
+      - run: python -m playwright install --with-deps firefox
+      - run: python tests/firefox_smoke.py
       - name: Upload tested Pages artifact
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

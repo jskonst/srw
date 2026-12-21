@@ -12,7 +12,7 @@ export default class BlazeGaze {
         // Optionally trigger model load in constructor
     }
 
-    async loadModel(): Promise<void> {
+    async loadModel(onPhase?: (phase: string)=>void): Promise<void> {
         const path = new URL("model/model.json", this.assetBase).href;
         try {
             // Load model from local directory (adjust path if needed)
@@ -27,6 +27,7 @@ export default class BlazeGaze {
         // Freeze the ``cnn_model`` layers but keep the gaze_MLP trainable
         this.model.getLayer('cnn_encoder').trainable = false;
         // Execute a real zero-input CNN inference before reporting readiness.
+        onPhase?.("warmup");
         const finite = tf.tidy(() => Array.from(this.predict(tf.zeros([1,128,512,3]), tf.zeros([1,3]), tf.tensor2d([[0,0,60]])).dataSync()).every(Number.isFinite));
         if (!finite) throw new Error('BlazeGaze warmup produced an invalid result');
     }

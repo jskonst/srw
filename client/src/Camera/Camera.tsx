@@ -1,5 +1,5 @@
 import type { Point } from '../gaze/dwell';
-import type { GazeSession,Signal } from './session';
+import {cameraError,EngineError,type GazeSession,type Signal,type EnginePhase,type ErrorCode} from './session';
 
 type Tracker = {
   params: { faceMeshSolutionPath: string; camConstraints: MediaStreamConstraints; showVideo: boolean;
@@ -50,11 +50,12 @@ export class CameraSession implements GazeSession {
   private cancelled = false;
   private observer: MutationObserver | null = null;
   private starting = true;
-  async start(onSample:(point:Point|null,signal?:Signal)=>void) {
+  async start(onSample:(point:Point|null,signal?:Signal)=>void,_onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void) {
     try {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
       throw new Error('Для камеры нужен HTTPS или localhost и поддерживаемый браузер');
-    this.tracker = await getTracker();
+    onPhase?.('script');
+    try{this.tracker = await getTracker();}catch{throw new EngineError('script','model-load','Не удалось загрузить локальный WebGazer. Обновите страницу.');}
     if (this.cancelled) return false;
     const t=this.tracker;
     t.saveDataAcrossSessions(false);
@@ -75,14 +76,17 @@ export class CameraSession implements GazeSession {
     this.observer = new MutationObserver(()=>{ t.removeMouseEventListeners(); if(this.cancelled)stopStream(); });
     this.observer.observe(document.body,{childList:true,subtree:true});
     try {
+      onPhase?.('camera-and-model');
       await t.begin();
       if (this.cancelled) { this.release(); return false; }
       t.removeMouseEventListeners();
+      onPhase?.('ready');
       return true;
     } catch (e) {
       this.release();
       if (this.cancelled) return false;
-      throw e;
+      const code=cameraError(e);
+      throw new EngineError('camera-and-model',code==='unknown'?'model-load':code,code==='permission-denied'?'Нет разрешения на камеру. Проверьте значок камеры в браузере.':code==='camera-busy'?'Камера занята другим приложением.':code==='camera-not-found'?'Веб-камера не найдена.':code==='graphics-context'?'Браузер не создал графический контекст. Проверьте аппаратное ускорение/WebGL или попробуйте другой браузер.':'WebGazer не смог запустить камеру или модель; обновите страницу или смените движок.');
     }
     } finally { this.starting=false; this.observer?.disconnect(); this.observer=null; }
   }
