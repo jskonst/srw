@@ -113,3 +113,12 @@ footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 .target-halo-track{stroke:#516052;}
 .target-halo-progress{stroke:#fff2b0;transform-origin:38px 38px;transform:rotate(-90deg);}
 .target-halo[data-phase="settling"] .target-halo-progress,.target-halo[data-phase="recording"] .target-halo-progress{stroke:#b4bdad;}
+.research-report {margin:8px 0;padding:8px 12px;border:1px solid #8277a9;border-radius:9px;background:#1e2735;color:#e5ddff;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere;font-size:.86rem;}
+.research-report label{display:flex;align-items:center;gap:7px;min-height:36px;}
+.research-report p{margin:0;color:#d9d4e7;}
+.research-report small{color:#d9d4e7;}
+.research-cursor{position:fixed;z-index:179;pointer-events:none;border:3px dashed currentColor;border-radius:50%;width:48px;height:48px;transform:translate(-50%,-50%);font-size:.78rem;font-weight:800;text-shadow:0 1px 3px #000;background:transparent;display:flex;align-items:flex-start;justify-content:center;}
+.research-cursor.left{color:#ffa3e0;border-radius:12px;transform:translate(-50%,-50%) rotate(-12deg);}
+.research-cursor.right{color:#8ef5a5;border-radius:12px;transform:translate(-50%,-50%) rotate(12deg);}
+.research-cursor.fused{color:#ddd3ff;width:63px;height:63px;border:3px dotted currentColor;align-items:flex-end;}
+@media(max-width:760px){.calibration-actions:has(button:nth-child(4)){flex-wrap:wrap;}.calibration-actions:has(button:nth-child(4))~.calibration-caption{top:102px;}}

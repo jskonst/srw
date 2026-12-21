@@ -1,9 +1,12 @@
 import * as tf from '@tensorflow/tfjs';
 import {setWasmPaths,setThreadsCount,getThreadsCount} from '@tensorflow/tfjs-backend-wasm';
 import {eyeDebugRounded} from '../gaze/eyeOpening';
+import {BinocularExperiment,bothEyeFeatures} from '../gaze/binocular';
+import type {Point} from '../gaze/dwell';
 import WebEyeTrack from '../vendor/webeyetrack/WebEyeTrack';
-type Request={type:'eye-setup'}|{type:'init';assetBase:string;forceCpu?:boolean}|{type:'frame';id:number;frame:ImageData;timestamp:number};
+type Request={type:'bino-reset';enabled:boolean}|{type:'bino-train';index:number;ids:(number|null)[];target:Point;width:number;height:number}|{type:'eye-setup'}|{type:'init';assetBase:string;forceCpu?:boolean}|{type:'frame';id:number;frame:ImageData;timestamp:number};
 let tracker:WebEyeTrack|null=null;
+const binocular=new BinocularExperiment();
 let busy=false;
 let setupPending=false;
 let phase='worker';
@@ -50,7 +53,9 @@ self.onmessage=async({data}:MessageEvent<Request>)=>{
    // Do not export exception strings, URLs or stacks.
    self.postMessage({type:'error',phase,code:classifyFailure(e,true)});
  }
- }else if(data.type==='eye-setup'){if(busy)setupPending=true;else tracker?.beginEyeSetup();}
+ }else if(data.type==='bino-reset'){binocular.reset(data.enabled);}
+ else if(data.type==='bino-train'){binocular.train(data.index,data.ids,data.target,data.width,data.height);}
+ else if(data.type==='eye-setup'){binocular.reset(binocular.enabled);if(busy)setupPending=true;else tracker?.beginEyeSetup();}
  else if(data.type==='frame'&&tracker&&!busy){
   busy=true;
   try{
@@ -61,7 +66,10 @@ self.onmessage=async({data}:MessageEvent<Request>)=>{
    // Only coordinates, coarse eye opening scalars and timings leave the worker. Frames and eye crops
    // remain ephemeral; do not log, serialize, persist or return landmarks.
    const signal=point?'estimate':result.facialLandmarks.length===0?'no-face':result.eyeDebug.status==='waiting'||result.eyeDebug.status==='collecting'||result.eyeDebug.status==='open'&&result.gazeState==='closed'?'eye-setup':result.eyeDebug.status==='unknown'?'eyes-unknown':result.gazeState==='closed'?'eyes-closed':'no-estimate';
-   self.postMessage({type:'point',id:data.id,point,signal,eyes:eyeDebugRounded(result.eyeDebug),timing:{backend:tf.getBackend()==='wasm'?'wasm':'cpu',detectorMs:Math.round(result.durations.faceLandmarker),preprocessMs:Math.round(result.durations.prepareInput),cnnMs:Math.round(result.durations.blazeGaze),totalMs:Math.round(result.durations.total)}});
+   // No feature vector, image or raw landmark leaves the worker. Per-eye
+   // screen estimates are produced only after the nine accepted targets.
+   const research=binocular.enabled?binocular.frame(data.id,bothEyeFeatures(result.facialLandmarks,data.frame.width,data.frame.height,!!point&&result.eyeDebug.status==='open'&&result.eyeDebug.ready)):undefined;
+   self.postMessage({type:'point',id:data.id,point,signal,research,eyes:eyeDebugRounded(result.eyeDebug),timing:{backend:tf.getBackend()==='wasm'?'wasm':'cpu',detectorMs:Math.round(result.durations.faceLandmarker),preprocessMs:Math.round(result.durations.prepareInput),cnnMs:Math.round(result.durations.blazeGaze),totalMs:Math.round(result.durations.total)}});
   }catch(e){
    const code=classifyFailure(e);
    consecutiveErrors++;

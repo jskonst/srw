@@ -1,3 +1,4 @@
+import type {ResearchFrame} from '../gaze/binocular';
 import type {EyeDebug} from '../gaze/eyeOpening';
 import type { Point } from '../gaze/dwell';
 export type EngineId='webgazer'|'webeyetrack';
@@ -28,11 +29,13 @@ export type FrameTiming={backend?:'wasm'|'cpu';detectorMs:number;preprocessMs:nu
 export interface GazeSession {
   readonly rawTraining?:boolean;
   readonly calibrationRecordLimit?:number;
-  start(onSample:(point:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming,visualOnly?:Point)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void,onProvider?:(provider:ModelProvider)=>void):Promise<boolean>;
+  start(onSample:(point:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming,visualOnly?:Point,research?:ResearchFrame)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void,onProvider?:(provider:ModelProvider)=>void):Promise<boolean>;
   beginEyeSetup?():void;
+  setExperiment?(enabled:boolean):void;
+  cancelExperiment?():void;
   record(point:Point):boolean|void;
   clear():Promise<void>;
   stop():void;
   getStream():MediaStream|null;
-  completeTarget?(target:Point,samples:Point[],index:number,width:number,height:number):void;
+  completeTarget?(target:Point,samples:Point[],index:number,width:number,height:number,ids?:(number|null)[]):void;
 }

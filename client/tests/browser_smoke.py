@@ -264,7 +264,7 @@ def actual_local_tracker(browser,url):
     print("actual WebGazer and local MediaPipe assets: synthetic camera started/stopped, no external requests")
 
 
-EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.eyeSpike=null; window.eyeSpikeUsed=0; window.eyePoint=null; window.eyeClosed=false; window.eyeDelay=20; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,setup:false,\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='eye-setup'){self.setup=true;}else if(m.type==='frame'){\n       self.lastId=m.id;const point=self.setup&&!window.eyeClosed?(window.eyeSpike??window.eyePoint):null;if(window.eyeSpike){window.eyeSpikeUsed++;window.eyeSpike=null;}const eyes={status:!self.setup?'waiting':window.eyeClosed?'closed':'open',count:self.setup?16:0,ready:self.setup,left:.16,right:.12,leftThreshold:.088,rightThreshold:.075,leftBlink:.1,rightBlink:window.eyeClosed?.8:.1};\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point,eyes,signal:window.eyeClosed?'eyes-closed':'eye-setup'}}),window.eyeDelay);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
+EYE_WORKER_MOCK="\n// Test-only worker substitute; the production adapter still runs real getUserMedia,\n// frame scheduling, session reset and 9+4 gate. Actual model is tested separately.\n(() => {\n const NativeWorker=window.Worker;\n window.eyeWorkers=[]; window.binoEstimate=null; window.binoCommands=[]; window.eyeSpike=null; window.eyeSpikeUsed=0; window.eyePoint=null; window.eyeClosed=false; window.eyeDelay=20; window.delayEyeInit=false; window.failEyeInit=false;\n window.Worker=function(url,options){\n  if(!String(url).includes('WebEyeTrack.worker'))return new NativeWorker(url,options);\n  const self={terminated:false,onmessage:null,onerror:null,lastId:null,setup:false,binoEnabled:false,binoTargets:0,binoSeen:new Set(),\n    postMessage(m){\n      if(m.type==='init'){\n       if(!window.delayEyeInit)setTimeout(()=>self.onmessage?.({data:window.failEyeInit?{type:'error',phase:'wasm',code:'model-load'}:{type:'ready'}}),10);\n      }else if(m.type==='bino-reset'){self.binoEnabled=m.enabled;self.binoTargets=0;self.binoSeen.clear();window.binoCommands=[];}else if(m.type==='bino-train'){if(self.binoEnabled){window.binoCommands.push({index:m.index,count:m.ids.length,accepted:m.ids.every(id=>id===null||self.binoSeen.has(id))});self.binoTargets++;self.binoSeen.clear();}}else if(m.type==='eye-setup'){self.setup=true;}else if(m.type==='frame'){\n       self.lastId=m.id;const point=self.setup&&!window.eyeClosed?(window.eyeSpike??window.eyePoint):null;if(window.eyeSpike){window.eyeSpikeUsed++;window.eyeSpike=null;}const eyes={status:!self.setup?'waiting':window.eyeClosed?'closed':'open',count:self.setup?16:0,ready:self.setup,left:.16,right:.12,leftThreshold:.088,rightThreshold:.075,leftBlink:.1,rightBlink:window.eyeClosed?.8:.1};\n       if(self.binoEnabled&&point)self.binoSeen.add(m.id);const research=self.binoEnabled?{frameId:m.id,state:self.binoTargets===9?'ready':'collecting',estimate:self.binoTargets===9&&point?window.binoEstimate:null}:undefined;\n       setTimeout(()=>self.onmessage?.({data:{type:'point',id:m.id,point,eyes,research,signal:window.eyeClosed?'eyes-closed':'eye-setup'}}),window.eyeDelay);\n      }\n    },\n    terminate(){self.terminated=true;}\n  };\n  window.eyeWorkers.push(self);return self;\n };\n const getTime=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');\n Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{\n  get(){return this.id==='webeyetrackVideoFeed'?Math.floor(performance.now()/90)/10:getTime.get.call(this)},\n  set(v){getTime.set.call(this,v)}\n });\n})();\n"
 
 def set_eye_point(page, selector):
     box=page.locator(selector).bounding_box()
@@ -483,6 +483,80 @@ def run_precise(browser,url,engine):
     context.close()
     print("Precise synthetic calibration:",engine,"verified, unchanged gate")
 
+def run_binocular_mock(browser,url):
+    context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
+    page=context.new_page()
+    page.add_init_script(EYE_WORKER_MOCK)
+    errors=[];outside=[]
+    page.on("pageerror",lambda e: errors.append(str(e)))
+    page.on("request",lambda req: outside.append(req.url) if not req.url.startswith((url,"blob:","data:")) else None)
+    page.clock.install()
+    page.goto(url)
+    select=page.get_by_role("combobox",name="Движок взгляда")
+    select.select_option("webeyetrack")
+    start_log(page)
+    page.get_by_role("button",name="Включить камеру").click()
+    expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
+    page.get_by_role("button",name="Настроить открытие глаз").click()
+    page.clock.run_for(300)
+    experiment=page.get_by_label("Эксперимент: два глаза (только диагностика)")
+    expect(experiment).not_to_be_checked()
+    experiment.check()
+    assert not page.evaluate("eyeWorkers[0].binoEnabled") # opt-in alone does not collect
+    page.get_by_label("Показать оценки Л / П / Σ").check()
+    page.get_by_role("button",name="Калибровка").click()
+    page.clock.run_for(200)
+    assert page.evaluate("eyeWorkers[0].binoEnabled")
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    expect(page.locator(".calibration")).to_have_count(0)
+    assert not page.evaluate("eyeWorkers[0].binoEnabled")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.get_by_role("button",name="Калибровка").click()
+    for i in range(13):
+        expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
+        box=page.locator(".calibration-target").bounding_box()
+        x=(box["x"]+box["width"]/2)/1280;y=(box["y"]+box["height"]/2)/920
+        # Both experimental estimators are perfect in this synthetic fixture;
+        # baseline intentionally fails one independent verification point.
+        bx=x+(200/1280 if i==9 else 0)
+        page.evaluate("p=>{window.eyePoint=p.raw;window.binoEstimate=p.est}",{"raw":{"x":.18+.65*bx+.08*y-.5,"y":.08+.05*bx+.72*y-.5},"est":{"left":{"x":x,"y":y},"right":{"x":x,"y":y},"fused":{"x":x,"y":y}}})
+        if i==0:expect(page.locator(".research-cursor")).to_have_count(0)
+        if i==9:
+            page.clock.run_for(200)
+            expect(page.locator(".research-cursor")).to_have_count(3)
+        for _ in range(38):
+            page.clock.run_for(100)
+            label=page.locator(".calibration-caption")
+            if not label.count() or f"{i+1}/13" not in label.inner_text():break
+    expect(page.locator(".accuracy")).to_contain_text("Проверка 3/4")
+    expect(page.locator("[data-method=fused]")).to_contain_text("4/4")
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    commands=page.evaluate("window.binoCommands")
+    assert len(commands)==9 and all(c["index"]==i and c["count"]>=9 and c["accepted"] for i,c in enumerate(commands)),commands
+    page.evaluate("window.eyeDelay=1200")
+    page.clock.run_for(1600)
+    expect(page.locator(".research-cursor")).to_have_count(0)
+    expect(page.locator(".diagnostic-cursor")).to_be_visible()
+    page.evaluate("window.eyeDelay=20;window.eyeClosed=true")
+    page.clock.run_for(1500)
+    expect(page.locator(".research-cursor")).to_have_count(0)
+    data=stop_download_log(page);events=data["events"]
+    comparison=[e["comparison"] for e in events if e["kind"]=="research-validation"]
+    assert len(comparison)==4 and all(c["fused"]["pass"] and c["fused"]["count"]==c["baseline"]["count"] for c in comparison)
+    assert sum(c["baseline"]["pass"] for c in comparison)==3
+    research=[e["research"] for e in events if e["kind"]=="sample" and "research" in e]
+    assert research and all(set(r)<=set(("state","estimate","leftWeight","disagreementLimit")) for r in research)
+    assert any(r["estimate"] and r["estimate"]["fused"] for r in research)
+    assert not any("research" in e and e["signal"]=="stale" for e in events if e["kind"]=="sample")
+    select.select_option("webgazer")
+    expect(page.locator(".research-cursor")).to_have_count(0)
+    expect(page.locator("[data-method=fused]")).to_have_count(0)
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    assert not errors,errors
+    assert not outside,outside
+    context.close()
+    print("Binocular research: exact accepted training IDs, paired held-out results, stale/closed cleared, baseline gate unchanged")
+
 def actual_webeye_tracker(browser,url,force_cpu=False):
     context=browser.new_context(viewport={"width":1280,"height":920},permissions=["camera"])
     page=context.new_page()
@@ -508,11 +582,16 @@ def actual_webeye_tracker(browser,url,force_cpu=False):
     assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===actualEyeTrack")
     expect(page.locator(".preview-heading")).to_contain_text("Видео работает",timeout=10000)
     expect(page.get_by_role('button',name='Калибровка')).to_be_disabled()
+    if not force_cpu:
+        page.get_by_label("Эксперимент: два глаза (только диагностика)").check()
+        page.get_by_label("Показать оценки Л / П / Σ").check()
+        expect(page.locator(".research-cursor")).to_have_count(0)
     page.get_by_role('button',name='Настроить открытие глаз').click()
     expect(page.get_by_role('button',name='Калибровка')).to_be_disabled()
     # Actual model has completed its zero-input warmup; synthetic stream does not
     # provide a known human gaze, so never claim calibration accuracy.
     page.wait_for_timeout(600)
+    expect(page.locator('.research-cursor')).to_have_count(0)
     for name in ("model/model.json","model/group1-shard1of1.bin","face_landmarker.task"):
         assert any(r.endswith("vendor/webeyetrack/"+name) for r in loaded), loaded
     assert any("vendor/webeyetrack/wasm/" in r and r.endswith(".wasm") for r in loaded)
@@ -560,6 +639,7 @@ if __name__=="__main__":
                         if prefix=='/srw/':actual_webeye_tracker(browser,url,force_cpu=True)
                         run_precise(browser,url,'webgazer')
                         run_precise(browser,url,'webeyetrack')
+                        run_binocular_mock(browser,url)
                         print(f"deployment prefix {prefix}: passed")
                     finally:
                         server.shutdown()

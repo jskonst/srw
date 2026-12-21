@@ -1,3 +1,4 @@
+import {compareMethod,type ResearchFrame,type ResearchComparison,type ResearchEstimate} from './binocular';
 import type { Point } from './dwell';
 import {median} from './affine';
 export const TRAIN = [
@@ -47,6 +48,9 @@ export class Calibration {
   lastValid: number | null = null;
   samples: number[] = [];
   positions: Point[]=[];
+  private sampleIds:(number|null)[]=[];
+  private researchSamples:(ResearchEstimate|null)[]=[];
+  researchMetrics:ResearchComparison[]=[];
   validation: boolean[] = [];
   metrics:Metric[]=[];
   failure:string|null=null;
@@ -55,8 +59,8 @@ export class Calibration {
   unstableWindows=0;
   readonly config:CalibrationConfig;
   private lastRecord=-Infinity;
-  constructor(now: number,private rawTraining=false,readonly recordLimit?:number,readonly profile:CalibrationProfile='quick') { this.started = now;this.config=CALIBRATION_PROFILES[profile]; }
-  private resetSamples(){this.samples=[];this.positions=[];this.firstValid=null;this.lastValid=null;}
+  constructor(now: number,private rawTraining=false,readonly recordLimit?:number,readonly profile:CalibrationProfile='quick',readonly experiment=false) { this.started = now;this.config=CALIBRATION_PROFILES[profile]; }
+  private resetSamples(){this.samples=[];this.positions=[];this.sampleIds=[];this.researchSamples=[];this.firstValid=null;this.lastValid=null;}
   expire(now:number){
     if(this.lastValid!==null&&now-this.lastValid>650)this.resetSamples();
   }
@@ -70,7 +74,7 @@ export class Calibration {
     return this.unstableWindows?'Точка '+(this.index+1)+'/13: не удалось получить стабильную серию за 25 секунд. Проверьте освещение, положение камеры и повторите.':null;
   }
   step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => unknown,
-    completeTarget?:(target:Point,samples:Point[],index:number)=>void):
+    completeTarget?:(target:Point,samples:Point[],index:number,ids:(number|null)[])=>void,research?:ResearchFrame):
   'waiting' | 'next' | 'passed' | 'failed' {
     if (now - this.started > TARGET_TIMEOUT) {this.failure=this.timeoutMessage();return 'failed';}
     if (now - this.started < this.config.settleMs) return 'waiting';
@@ -100,6 +104,7 @@ export class Calibration {
     this.lastValid=now;
     this.samples.push(Math.hypot(p.x-target.x,p.y-target.y));
     this.positions.push({x:p.x,y:p.y});
+    if(this.experiment){this.sampleIds.push(research?.frameId??null);this.researchSamples.push(research?.estimate??null);}
     if (this.samples.length < this.config.requiredSamples || now-this.firstValid < this.config.spanMs ||
         (training&&this.recordLimit!==undefined&&this.recorded<this.recordLimit)) return 'waiting';
     const spread=trainingSpread(this.positions,Math.min(width,height));
@@ -116,13 +121,20 @@ export class Calibration {
       return 'waiting';
     }
     if(training){
-      try{completeTarget?.(target,this.positions,this.index);}catch(error){
+      try{completeTarget?.(target,this.positions,this.index,this.sampleIds);}catch(error){
         this.failure=error instanceof Error?error.message:'Не удалось откалибровать модель';
         this.resetSamples();return 'failed';
       }
     }else{
       const metric=validationMetric(this.samples,Math.min(width,height));
       this.metrics.push(metric);this.validation.push(metric.pass);
+      if(this.experiment){
+       const comparison={index:this.index-TRAIN.length+1,baseline:{...metric,available:metric.count,medianPx:Number.isFinite(metric.medianPx)?metric.medianPx:null},
+        left:compareMethod(this.researchSamples.map(p=>p?.left),target,width,height),
+        right:compareMethod(this.researchSamples.map(p=>p?.right),target,width,height),
+        fused:compareMethod(this.researchSamples.map(p=>p?.fused),target,width,height)};
+       this.researchMetrics.push(comparison);
+      }
     }
     this.index++;
     this.started=now;this.resetSamples();this.recorded=0;this.unstableWindows=0;this.lastRecord=-Infinity;
