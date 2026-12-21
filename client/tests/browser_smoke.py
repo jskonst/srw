@@ -124,7 +124,11 @@ def run(browser, url):
     narrow=browser.new_page(viewport={"width":390,"height":844})
     narrow.goto(url)
     expect(narrow.get_by_role("button",name="Пить",exact=True)).to_be_visible()
-    assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    for width in (390,320):
+        narrow.set_viewport_size({"width":width,"height":844})
+        for engine in ("webgazer","webeyetrack"):
+            narrow.get_by_role("combobox",name="Движок взгляда").select_option(engine)
+            assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth"), narrow.evaluate("({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>[e.tagName,e.className,e.getBoundingClientRect().right]).slice(0,8)})")
     narrow.get_by_role("button",name="Помощь",exact=True).click()
     narrow.get_by_role("button",name="Подтвердить").click()
     expect(narrow.locator(".output strong")).to_have_text("Мне нужна помощь")

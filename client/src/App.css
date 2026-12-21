@@ -42,4 +42,12 @@ footer a { color: #b9def2; text-underline-offset: 3px; }
 footer a:focus-visible { outline: 3px solid #ffdc7f; outline-offset: 3px; }
 
 .accuracy {color:#b9def2;font-size:.95rem;margin:.5rem 0;}
-.hold select{max-width:100%;}
+.toolbar .hold {min-width:0;max-width:100%;}
+.toolbar .hold select {min-width:0;max-width:100%;}
+@media (max-width:760px){
+  /* Native select intrinsic width varies across browsers/fonts. Constrain the
+     engine control to the available row instead of letting text widen the page. */
+  .toolbar>.hold:first-child{flex:1 1 100%;width:100%;min-width:0;}
+  .toolbar>.hold:first-child select{flex:1 1 0;width:0;min-width:0;}
+  .toolbar>button{max-width:100%;white-space:normal;}
+}
