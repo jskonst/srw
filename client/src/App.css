@@ -1,38 +1,39 @@
-.App {
-  text-align: center;
-}
-
-.App-logo {
-  height: 40vmin;
-  pointer-events: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .App-logo {
-    animation: App-logo-spin infinite 20s linear;
-  }
-}
-
-.App-header {
-  background-color: #282c34;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-size: calc(10px + 2vmin);
-  color: white;
-}
-
-.App-link {
-  color: #61dafb;
-}
-
-@keyframes App-logo-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
+.shell { max-width: 1400px; margin: auto; padding: 18px clamp(12px,3vw,38px); }
+.header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:12px; }
+.eyebrow {color:#96cce1; letter-spacing:.15em; font-weight:700; font-size:.8rem;margin:0;}
+h1 { font-size:clamp(1.6rem, 3vw, 2.4rem); margin:3px 0; }
+.indicator {background:#344455;border:1px solid #5b7485; border-radius:999px;padding:8px 14px; font-size:.9rem; white-space:nowrap;}
+.indicator.on {background:#15584e;border-color:#76dfca;}
+.toolbar,.output-actions {display:flex; flex-wrap:wrap; gap:8px; align-items:center;}
+.toolbar button,.toolbar select,.output button,.calibration-stop {border:1px solid #7391aa; background:#24384a;color:#fff; border-radius:9px;padding:11px 14px;min-height:44px;font-weight:650;}
+.toolbar .primary {background:#166a61;}
+.toolbar .stop,.calibration-stop {background:#752d35;border-color:#ef9a9d;}
+.hold {display:flex; align-items:center;gap:7px;}
+.status {color:#c3dfef; min-height:2.5em;margin:12px 0;font-size:1rem;}
+.neutral {display:flex; align-items:center;justify-content:center;text-align:center;min-height:58px;background:#1a2934;border:2px dashed #7894a7;color:#e3eefa;border-radius:12px;margin:12px 0;font-weight:650;padding:8px;}
+.board {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;}
+.action-card {position:relative; overflow:hidden; min-height:clamp(120px,20vh,210px);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;
+background:#1b3446;border:3px solid #638299;border-radius:15px;color:#fff;font-size:clamp(1.3rem,3vw,2.1rem);font-weight:750;text-align:center; padding:12px 6px;}
+.action-card:hover {background:#234458;}
+.action-card.fixating {border-color:#f8cf69;background:#244959;}
+.card-icon {font-size:clamp(2rem,4.3vw,3.8rem);line-height:1.1;}
+.gaze-progress {position:absolute; height:9px;bottom:0;left:0;right:0;transform-origin:left;transform:scaleX(var(--progress));background:#f8cf69;pointer-events:none;}
+.action-card[data-gaze-id="pause"],.action-card[data-gaze-id="cancel"] {background:#473944;}
+.action-card[data-gaze-id="confirm"] {background:#16594f;}
+.confirmation {text-align:center; padding:10px 0;}
+.confirmation h2 {font-size:clamp(2rem,5vw,3rem);margin:8px 0;}
+.confirm-row {display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,12vw,140px);}
+.confirm-row .action-card {min-height:clamp(160px,35vh,300px);}
+.output {border:1px solid #466478;background:#162631;border-radius:12px;margin-top:18px;padding:14px;display:grid;gap:8px;}
+.output span {font-weight:600;color:#adcbd9;}
+.output strong {font-size:clamp(1.5rem,4vw,2.4rem);}
+.output-actions label {display:flex;align-items:center;gap:6px; min-height:44px; padding:4px;}
+.output-actions input {width:22px;height:22px;}
+footer {font-size:.9rem;color:#b8c5d2;line-height:1.5;margin-top:15px;}
+.cursor {position:fixed; z-index:20; width:24px;height:24px;border:3px solid #ffdc7f;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 0 2px #17202a;}
+.calibration {position:fixed;inset:0;background:#101923;z-index:100;overflow:hidden;}
+.calibration-stop {position:absolute;top:8px;right:8px;z-index:2;min-height:42px}
+.calibration-caption {position:absolute;left:50%;top:4%;transform:translateX(-50%);text-align:center;font-size:.95rem;width:55%;pointer-events:none;}
+.calibration-target {position:absolute;width:44px;height:44px;background:#fff2b0;border:9px solid #e8ad35;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 7px #3a483e;pointer-events:none;}
+@media (max-width:760px){.board{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.header{align-items:flex-start}.indicator{font-size:.75rem;white-space:normal}.action-card{min-height:105px}.confirm-row{gap:15px}.confirm-row button{font-size:1.05rem}.calibration-caption{top:12%;}}
+@media (prefers-reduced-motion:no-preference){.gaze-progress{transition:transform 80ms linear;}}
