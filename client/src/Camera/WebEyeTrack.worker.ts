@@ -21,8 +21,9 @@ self.onmessage=async({data}:MessageEvent<Request>)=>{
    const point=result.gazeState==='open'&&result.facialLandmarks.length>0&&p.length===2&&p.every(Number.isFinite)?{x:p[0],y:p[1]}:null;
    // Only the two coordinates (or null) leave the worker. Frames and eye crops
    // remain ephemeral; do not log, serialize, persist or return landmarks.
-   self.postMessage({type:'point',id:data.id,point});
-  }catch{self.postMessage({type:'point',id:data.id,point:null});}
+   const signal=point?'estimate':result.facialLandmarks.length===0?'no-face':result.gazeState==='closed'?'eyes-closed':'no-estimate';
+   self.postMessage({type:'point',id:data.id,point,signal});
+  }catch{self.postMessage({type:'point',id:data.id,point:null,signal:'processing-error'});}
   finally{busy=false;}
  }
 };

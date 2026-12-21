@@ -30,3 +30,20 @@ it('does not pass if validation gaze is wrong or frozen',()=>{
  }
  expect(result).toBe('failed');
 });
+
+it('balances WebGazer records to 45 across 9 targets, never trains on validation',()=>{
+ const c=new Calibration(0,true,5);let t=0;let recorded=0;let result='';
+ for(let i=0;i<TARGETS.length;i++){
+   const p=i<TRAIN.length?{x:-10,y:100}:targetPoint(i,1000,800);
+   for(let n=0;n<40;n++){t+=120;result=c.step(t,p,1000,800,()=>{recorded++;return true});if(result!=='waiting')break;}
+   expect(result).toBe(i===TARGETS.length-1?'passed':'next');
+   expect(recorded).toBe(Math.min(i+1,TRAIN.length)*5);
+ }
+ expect(recorded).toBe(45);
+});
+it('does not pass the training target when upstream recorded no eye features',()=>{
+ const c=new Calibration(0,true,5);
+ for(let t=0;t<4000;t+=120)expect(c.step(t,{x:200,y:200},1000,800,()=>false)).toBe('waiting');
+ expect(c.recorded).toBe(0);
+ expect(c.index).toBe(0);
+});

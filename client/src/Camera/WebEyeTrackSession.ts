@@ -1,7 +1,7 @@
 import type { Point } from '../gaze/dwell';
-import type { GazeSession } from './session';
+import type { GazeSession,Signal } from './session';
 import {fitAffine,applyAffine,representative,type Affine,type Pair} from '../gaze/affine';
-type Reply={type:'ready'}|{type:'point';id:number;point:Point|null}|{type:'error';message:string};
+type Reply={type:'ready'}|{type:'point';id:number;point:Point|null;signal?:Signal}|{type:'error';message:string};
 const MAX_FRAME_AGE=650;
 export class WebEyeTrackSession implements GazeSession {
  readonly rawTraining=true;
@@ -19,7 +19,7 @@ export class WebEyeTrackSession implements GazeSession {
  private pairs:Pair[]=[];
  private affine:Affine|null=null;
 
- async start(onSample:(p:Point|null)=>void,onFailure?:(message:string)=>void):Promise<boolean>{
+ async start(onSample:(p:Point|null,signal?:Signal)=>void,onFailure?:(message:string)=>void):Promise<boolean>{
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new Error('Для камеры нужен HTTPS или localhost');
   const fail=(message:string)=>{if(!this.stopped){this.stop();onFailure?.(message);}};
   try {
@@ -58,11 +58,12 @@ export class WebEyeTrackSession implements GazeSession {
     if(m.type==='error'){fail(m.message);return;}
     if(m.type!=='point'||this.busy?.id!==m.id)return;
     const age=performance.now()-this.busy.time;this.busy=null;
-    if(age>MAX_FRAME_AGE||!m.point){onSample(null);return;}
+    if(age>MAX_FRAME_AGE){onSample(null,'stale');return;}
+    if(!m.point){onSample(null,m.signal??'no-estimate');return;}
     const raw={x:m.point.x+.5,y:m.point.y+.5};
-    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null);return;}
+    if(!Number.isFinite(raw.x)||!Number.isFinite(raw.y)||Math.abs(raw.x)>3||Math.abs(raw.y)>3){onSample(null,'no-estimate');return;}
     const p=this.affine?applyAffine(this.affine,raw):raw;
-    onSample({x:p.x*innerWidth,y:p.y*innerHeight});
+    onSample({x:p.x*innerWidth,y:p.y*innerHeight},'estimate');
    };
    const loop=()=>{
     if(this.stopped)return;
@@ -81,6 +82,7 @@ export class WebEyeTrackSession implements GazeSession {
    this.raf=requestAnimationFrame(loop);return true;
   }catch(e){if(this.stopped)return false;this.stop();throw e;}
  }
+ getStream(){return this.stream;}
  record(_target:Point){} // training uses only completed target coordinates, not eye images
  async clear(){this.pairs=[];this.affine=null;}
  completeTarget(target:Point,samples:Point[],index:number,width:number,height:number){

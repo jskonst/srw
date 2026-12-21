@@ -1,4 +1,5 @@
 import type { Point } from '../gaze/dwell';
+import type { GazeSession,Signal } from './session';
 
 type Tracker = {
   params: { faceMeshSolutionPath: string; camConstraints: MediaStreamConstraints; showVideo: boolean;
@@ -8,7 +9,7 @@ type Tracker = {
   setGazeListener(listener: (point: Point | null) => void): Tracker;
   removeMouseEventListeners(): Tracker;
   clearGazeListener(): Tracker;
-  getRegression(): Array<{init():void}>;
+  getRegression(): Array<{init():void;getData?():unknown[]}>;
   begin(onFail?: () => void): Promise<unknown>;
   pause(): Tracker;
   end(): Tracker;
@@ -40,12 +41,16 @@ function stopStream() {
 }
 
 // One WebGazer singleton; never allow overlapping permission/start requests.
-export class CameraSession {
+export class CameraSession implements GazeSession {
+  readonly rawTraining=true;
+  // WebGazer 3.5.3 RidgeReg keeps only its last 50 click samples.
+  // At most 5 per target * 9 targets keeps all parts of the screen represented.
+  readonly calibrationRecordLimit=5;
   private tracker: Tracker | null = null;
   private cancelled = false;
   private observer: MutationObserver | null = null;
   private starting = true;
-  async start(onSample:(point:Point|null)=>void) {
+  async start(onSample:(point:Point|null,signal?:Signal)=>void) {
     try {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
       throw new Error('Для камеры нужен HTTPS или localhost и поддерживаемый браузер');
@@ -61,7 +66,10 @@ export class CameraSession {
     if (this.cancelled) return false;
     t.setGazeListener(p=>{
       t.removeMouseEventListeners();
-      if (!this.cancelled) onSample(p && Number.isFinite(p.x) && Number.isFinite(p.y) ? {x:p.x,y:p.y}:null);
+      if (!this.cancelled) {
+        const valid=p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+        onSample(valid?{x:p.x,y:p.y}:null,valid?'estimate':'no-estimate');
+      }
       else stopStream();
     });
     this.observer = new MutationObserver(()=>{ t.removeMouseEventListeners(); if(this.cancelled)stopStream(); });
@@ -78,8 +86,18 @@ export class CameraSession {
     }
     } finally { this.starting=false; this.observer?.disconnect(); this.observer=null; }
   }
-  record(point:Point) {
-    if (!this.cancelled) this.tracker?.recordScreenPosition(point.x,point.y,'click');
+  record(point:Point):boolean {
+    if(this.cancelled||!this.tracker)return false;
+    const reg=this.tracker.getRegression()[0];
+    const before=reg?.getData?.().length;
+    this.tracker.recordScreenPosition(point.x,point.y,'click');
+    const after=reg?.getData?.().length;
+    // Success is measured, not inferred from a missing/uncalibrated prediction.
+    return before!==undefined&&after!==undefined&&after>before;
+  }
+  getStream(){
+    const video=document.getElementById('webgazerVideoFeed') as HTMLVideoElement|null;
+    return video?.srcObject instanceof MediaStream?video.srcObject:null;
   }
   async clear() { this.tracker?.getRegression().forEach(reg=>reg.init()); }
   stop() {

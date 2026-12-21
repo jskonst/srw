@@ -12,17 +12,19 @@ MOCK_SCRIPT="""
 (() => {
  let listener=()=>{}, timer, point=null, video;
  window.mockPoint=p=>point=p;
+ window.mockFace=false;
+ let samples=[];
  window.mockRecords=0;
  window.mockStopped=false;
  const t={
  params:{},
  saveDataAcrossSessions(){return t}, applyKalmanFilter(){return t},
- getRegression(){return [{init(){}}]},
+ getRegression(){return [{init(){samples=[];window.mockRecords=0},getData(){return samples}}]},
  setGazeListener(f){listener=f;return t}, clearGazeListener(){listener=()=>{};return t},
- removeMouseEventListeners(){return t}, recordScreenPosition(){window.mockRecords++;return t},
+ removeMouseEventListeners(){return t}, recordScreenPosition(){if(point||window.mockFace){samples.push({});if(samples.length>50)samples.shift();window.mockRecords++;}return t},
  async begin(){
   const stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
-  video=document.createElement('video');video.id='webgazerVideoFeed';video.srcObject=stream;
+  video=document.createElement('video');video.id='webgazerVideoFeed';video.hidden=true;video.srcObject=stream;
   window.mockTrack=stream.getVideoTracks()[0];document.body.append(video);
   timer=setInterval(()=>listener(point),120);
  },
@@ -102,21 +104,57 @@ def run(browser, url):
     page.route("**/vendor/webgazer/webgazer.js",lambda route:route.fulfill(body=MOCK_SCRIPT,content_type="text/javascript"))
     page.get_by_role("button",name="Включить камеру").click()
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
+    expect(page.locator(".camera-preview")).to_have_count(0)
+    page.get_by_role("button",name="Показать камеру").click()
+    expect(page.locator(".camera-preview video")).to_be_visible()
+    assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===window.mockTrack")
+    page.get_by_role("button",name="Скрыть камеру",exact=True).click()
+    expect(page.locator(".camera-preview")).to_have_count(0)
+    assert page.evaluate("mockTrack.readyState==='live'")
+    page.get_by_role("button",name="Показать камеру").click()
     page.get_by_role("button",name="Калибровка").click()
     expect(page.locator(".calibration")).to_be_visible()
+    expect(page.locator(".calibration .camera-preview video")).to_be_visible()
     assert page.locator(".shell > div").first.get_attribute("inert") is not None
-    for _ in range(13):
+    page.clock.run_for(1800)
+    expect(page.locator(".calibration-debug")).to_contain_text("0/9")
+    expect(page.locator(".cursor")).to_have_count(0)
+    # A missing model estimate never produces a fake cursor or unlocks gaze.
+    page.clock.run_for(25000)
+    expect(page.locator(".status")).to_contain_text("0/9 измерений")
+    expect(page.locator(".status")).to_contain_text("образцы 0/5")
+    expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    page.get_by_role("button",name="Калибровка").click()
+    page.clock.run_for(900)
+    page.evaluate("window.mockFace=true")
+    page.clock.run_for(1500)
+    expect(page.locator(".calibration-debug")).to_contain_text("Образцы WebGazer: 5/5")
+    expect(page.locator(".cursor")).to_have_count(0)
+    for i in range(13):
+        expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
         box=page.locator(".calibration-target").bounding_box()
         page.evaluate("p=>window.mockPoint(p)", {"x":box["x"]+box["width"]/2,"y":box["y"]+box["height"]/2})
-        page.clock.run_for(2050)
+        if i==0:
+            page.clock.run_for(220)
+            expect(page.locator(".cursor.raw-cursor")).to_be_visible()
+            page.evaluate("window.mockPoint(null);window.mockFace=false")
+            page.clock.run_for(500)
+            expect(page.locator(".cursor")).to_have_count(0)
+            page.evaluate("p=>window.mockPoint(p)", {"x":box["x"]+box["width"]/2,"y":box["y"]+box["height"]/2})
+        for _ in range(35):
+            page.clock.run_for(100)
+            label=page.locator(".calibration-caption")
+            if not label.count() or f"{i+1}/13" not in label.inner_text():break
     expect(page.get_by_role("button",name="Включить взгляд")).to_be_visible()
-    assert page.evaluate("window.mockRecords") > 20
+    assert page.evaluate("window.mockRecords")==45, page.evaluate("window.mockRecords")
     page.get_by_role("button",name="Включить взгляд").click()
     expect(page.locator(".indicator")).to_have_text("Взгляд активен")
     # Stop releases all media tracks, including stream owned by external tracker.
     page.keyboard.press("Escape")
     expect(page.locator(".indicator")).to_have_text("Ручной режим")
     assert page.evaluate("window.mockStopped && window.mockTrack.readyState==='ended'")
+    expect(page.locator(".camera-preview")).to_have_count(0)
+    expect(page.locator(".cursor")).to_have_count(0)
     assert not errors, errors
     assert not outside, outside
     context.close()
@@ -149,6 +187,10 @@ def actual_local_tracker(browser,url):
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=45000)
     page.evaluate("()=>window.actualTrack=document.getElementById('webgazerVideoFeed').srcObject.getVideoTracks()[0]")
     assert page.evaluate("window.actualTrack.readyState")=="live"
+    page.get_by_role("button",name="Показать камеру").click()
+    expect(page.locator(".camera-preview video")).to_be_visible()
+    assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===window.actualTrack")
+    expect(page.locator(".preview-heading")).to_contain_text("Видео работает",timeout=10000)
     page.get_by_role("button",name="Выключить камеру (Esc)").click()
     expect(page.locator(".indicator")).to_have_text("Ручной режим")
     assert page.evaluate("window.actualTrack.readyState")=="ended"
@@ -203,7 +245,11 @@ def run_webeye_mock(browser,url):
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=15000)
     page.evaluate("window.eyeTrack=document.getElementById('webeyetrackVideoFeed').srcObject.getVideoTracks()[0]")
     expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
+    page.get_by_role("button",name="Показать камеру").click()
+    expect(page.locator(".camera-preview video")).to_be_visible()
+    assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===eyeTrack")
     page.get_by_role("button",name="Калибровка").click()
+    expect(page.locator(".calibration .camera-preview video")).to_be_visible()
     for i in range(13):
         expect(page.locator(".calibration-caption")).to_contain_text(f"{i+1}/13")
         set_eye_point(page,".calibration-target")
@@ -225,6 +271,8 @@ def run_webeye_mock(browser,url):
     page.clock.run_for(2500)
     expect(page.locator(".confirmation")).to_have_count(0)
     expect(page.locator(".accuracy")).to_have_count(0)
+    expect(page.locator(".camera-preview")).to_have_count(0)
+    expect(page.locator(".cursor")).to_have_count(0)
     expect(page.get_by_role("button",name="Включить взгляд")).to_have_count(0)
     expect(page.locator(".output strong")).to_have_text("—")
     expect(page.locator(".indicator")).to_have_text("Ручной режим")
@@ -250,6 +298,10 @@ def actual_webeye_tracker(browser,url):
     expect(page.get_by_role("button",name="Калибровка")).to_be_visible(timeout=70000)
     page.evaluate("window.actualEyeTrack=document.getElementById('webeyetrackVideoFeed').srcObject.getVideoTracks()[0]")
     assert page.evaluate("actualEyeTrack.readyState")== "live"
+    page.get_by_role("button",name="Показать камеру").click()
+    expect(page.locator(".camera-preview video")).to_be_visible()
+    assert page.evaluate("document.querySelector('.camera-preview video').srcObject.getVideoTracks()[0]===actualEyeTrack")
+    expect(page.locator(".preview-heading")).to_contain_text("Видео работает",timeout=10000)
     # Actual model has completed its zero-input warmup; synthetic stream does not
     # provide a known human gaze, so never claim calibration accuracy.
     page.wait_for_timeout(600)
