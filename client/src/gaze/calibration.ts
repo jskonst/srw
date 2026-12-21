@@ -11,6 +11,19 @@ export const REQUIRED_SAMPLES = 9;
 export const SAMPLE_SPAN_MS = 1100;
 export const TARGET_TIMEOUT = 25000;
 export const RECORD_INTERVAL_MS=160;
+export type CalibrationProfile='quick'|'precise';
+export type CalibrationConfig={settleMs:number;requiredSamples:number;spanMs:number;recordIntervalMs:number;maxTrainingSpreadPct:number|null};
+export const CALIBRATION_PROFILES:Record<CalibrationProfile,CalibrationConfig>={
+ quick:{settleMs:SETTLE_MS,requiredSamples:REQUIRED_SAMPLES,spanMs:SAMPLE_SPAN_MS,recordIntervalMs:RECORD_INTERVAL_MS,maxTrainingSpreadPct:null},
+ precise:{settleMs:1500,requiredSamples:16,spanMs:2000,recordIntervalMs:400,maxTrainingSpreadPct:10}
+};
+export type TargetQuality={index:number;count:number;spreadPx:number;spreadPct:number;attempts:number;accepted:boolean};
+export function trainingSpread(points:Point[],minViewport:number){
+ const center={x:median(points.map(p=>p.x)),y:median(points.map(p=>p.y))};
+ const radii=points.map(p=>Math.hypot(p.x-center.x,p.y-center.y)).sort((a,b)=>a-b);
+ const spreadPx=radii[Math.max(0,Math.ceil(radii.length*.8)-1)]??Infinity;
+ return {spreadPx,spreadPct:spreadPx/minViewport*100};
+}
 export const targetPoint = (index: number, width: number, height: number): Point =>
   ({x: TARGETS[index][0] * width, y: TARGETS[index][1] * height});
 
@@ -38,8 +51,11 @@ export class Calibration {
   metrics:Metric[]=[];
   failure:string|null=null;
   recorded=0;
+  quality:TargetQuality|null=null;
+  unstableWindows=0;
+  readonly config:CalibrationConfig;
   private lastRecord=-Infinity;
-  constructor(now: number,private rawTraining=false,readonly recordLimit?:number) { this.started = now; }
+  constructor(now: number,private rawTraining=false,readonly recordLimit?:number,readonly profile:CalibrationProfile='quick') { this.started = now;this.config=CALIBRATION_PROFILES[profile]; }
   private resetSamples(){this.samples=[];this.positions=[];this.firstValid=null;this.lastValid=null;}
   expire(now:number){
     if(this.lastValid!==null&&now-this.lastValid>650)this.resetSamples();
@@ -48,22 +64,30 @@ export class Calibration {
     if(!this.metrics.length)return '';
     const error=median(this.metrics.map(m=>m.medianPx));
     const passed=this.metrics.filter(m=>m.pass).length;
-    return 'Проверка '+passed+'/'+this.metrics.length+' точек; медианная ошибка '+Math.round(error)+' px.';
+    return 'Проверка '+passed+'/'+this.metrics.length+' точек; медианная ошибка '+Math.round(error)+' px. '+this.metrics.map((m,i)=>(i+1)+': '+Math.round(m.medianPx)+' px, '+Math.round(m.within18Pct)+'% в пределах допуска '+(m.pass?'✓':'✗')).join(' · ');
+  }
+  timeoutMessage(){
+    return this.unstableWindows?'Точка '+(this.index+1)+'/13: не удалось получить стабильную серию за 25 секунд. Проверьте освещение, положение камеры и повторите.':null;
   }
   step(now: number, p: Point | null, width: number, height: number, record: (p: Point) => unknown,
     completeTarget?:(target:Point,samples:Point[],index:number)=>void):
   'waiting' | 'next' | 'passed' | 'failed' {
-    if (now - this.started > TARGET_TIMEOUT) return 'failed';
-    if (now - this.started < SETTLE_MS) return 'waiting';
+    if (now - this.started > TARGET_TIMEOUT) {this.failure=this.timeoutMessage();return 'failed';}
+    if (now - this.started < this.config.settleMs) return 'waiting';
     const target = targetPoint(this.index,width,height);
     const training = this.index < TRAIN.length;
     // Before the first model estimate exists, WebGazer records the newest available eye features.
     if(training){
       if(this.recordLimit===undefined)record(target);
-      else if(this.recorded<this.recordLimit&&now-this.lastRecord>=RECORD_INTERVAL_MS){
+      else if(this.recorded<this.recordLimit&&now-this.lastRecord>=this.config.recordIntervalMs){
         this.lastRecord=now;
         if(record(target)===true)this.recorded++;
       }
+    }
+    // WebGazer's model changes during feature recording; only evaluate the
+    // precise window after all five balanced training records are present.
+    if(training&&this.profile==='precise'&&this.recordLimit!==undefined&&this.recorded<this.recordLimit){
+      this.resetSamples();return 'waiting';
     }
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
         (!(training&&this.rawTraining)&&(p.x < 0 || p.y < 0 || p.x >= width || p.y >= height))) {
@@ -76,8 +100,21 @@ export class Calibration {
     this.lastValid=now;
     this.samples.push(Math.hypot(p.x-target.x,p.y-target.y));
     this.positions.push({x:p.x,y:p.y});
-    if (this.samples.length < REQUIRED_SAMPLES || now-this.firstValid < SAMPLE_SPAN_MS ||
+    if (this.samples.length < this.config.requiredSamples || now-this.firstValid < this.config.spanMs ||
         (training&&this.recordLimit!==undefined&&this.recorded<this.recordLimit)) return 'waiting';
+    const spread=trainingSpread(this.positions,Math.min(width,height));
+    const maxSpread=this.config.maxTrainingSpreadPct;
+    const stable=!training||maxSpread===null||spread.spreadPct<=maxSpread;
+    this.quality={index:this.index+1,count:this.positions.length,...spread,attempts:this.unstableWindows+1,accepted:stable};
+    if(!stable){
+      this.unstableWindows++;
+      if(this.unstableWindows>=3){
+        this.failure='Точка '+(this.index+1)+'/13: нестабильная оценка взгляда (разброс '+Math.round(spread.spreadPx)+' px). Отдохните, поправьте свет или положение камеры и начните заново.';
+        return 'failed';
+      }
+      this.resetSamples();
+      return 'waiting';
+    }
     if(training){
       try{completeTarget?.(target,this.positions,this.index);}catch(error){
         this.failure=error instanceof Error?error.message:'Не удалось откалибровать модель';
@@ -88,7 +125,7 @@ export class Calibration {
       this.metrics.push(metric);this.validation.push(metric.pass);
     }
     this.index++;
-    this.started=now;this.resetSamples();this.recorded=0;this.lastRecord=-Infinity;
+    this.started=now;this.resetSamples();this.recorded=0;this.unstableWindows=0;this.lastRecord=-Infinity;
     if (this.index < TARGETS.length) return 'next';
     return this.validation.length === VERIFY.length && this.validation.every(Boolean) ? 'passed':'failed';
   }

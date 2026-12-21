@@ -9,9 +9,9 @@ import CameraPreview from '../Camera/CameraPreview';
 import {EngineError,phaseText,type EngineId,type GazeSession,type Signal,type EnginePhase,type ErrorCode} from '../Camera/session';
 import {GazeSmoother,type SmoothProfile} from '../gaze/smoothing';
 import {GazeRecorder,browserCapabilities,normalized,type DiagnosticEvent,type RecordingStatus} from '../gaze/recorder';
-import { Dwell, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
+import { Dwell,guardedHit, type DwellResult, type Hit, type Point, validPoint } from '../gaze/dwell';
 import { SignalMonitor,initialSignal,signalText } from '../gaze/diagnostic';
-import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT,REQUIRED_SAMPLES,SAMPLE_SPAN_MS } from '../gaze/calibration';
+import { Calibration, TARGETS, TRAIN, TARGET_TIMEOUT,CALIBRATION_PROFILES,type CalibrationProfile,type TargetQuality } from '../gaze/calibration';
 
 const CARDS: Card[] = [
   {id:'drink',label:'Пить',phrase:'Я хочу пить',icon:'💧'},
@@ -66,6 +66,8 @@ export default function Root() {
   const [trackerId,setTrackerId]=useState<EngineId>('webgazer');
   const trackerRef=useRef<EngineId>('webgazer');
   const [accuracy,setAccuracy]=useState('');
+  const [calProfile,setCalProfile]=useState<CalibrationProfile>('quick');
+  const calProfileRef=useRef<CalibrationProfile>('quick');
   const smoother=useRef(new GazeSmoother());
   const [smoothProfile,setSmoothProfile]=useState<SmoothProfile>('balanced');
   const smoothRef=useRef<SmoothProfile>('balanced');
@@ -80,7 +82,7 @@ export default function Root() {
   const [phaseElapsed,setPhaseElapsed]=useState(0);
   const [phaseError,setPhaseError]=useState<ErrorCode|null>(null);
   const log=(event:Payload,now=performance.now())=>recorder.current.add(now,{engine:trackerRef.current,mode:modeRef.current,...event} as DiagnosticEvent);
-  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,width:innerWidth,height:innerHeight});
+  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,calibrationProfile:calProfileRef.current,width:innerWidth,height:innerHeight});
   const logTarget=(c:Calibration)=>{
     if(c.index>=TARGETS.length)return;
     const [x,y]=TARGETS[c.index];
@@ -120,12 +122,12 @@ export default function Root() {
   const [diagnostic,setDiagnostic]=useState(initialSignal);
   const lastDiagnosticUpdate=useRef(0);
   const [showPreview,setShowPreview]=useState(false);
-  const [calProgress,setCalProgress]=useState({samples:0,recorded:0,limit:0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0});
+  const [calProgress,setCalProgress]=useState<{samples:number;recorded:number;limit:number;remaining:number;continuous:number;settling:number;quality:TargetQuality|null}>({samples:0,recorded:0,limit:0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0,settling:0,quality:null});
   const updateCalProgress=(now:number)=>{
     const c=calibration.current;
     if(c){c.expire(now);setCalProgress({samples:c.samples.length,recorded:c.recorded,limit:c.recordLimit??0,
       remaining:Math.max(0,Math.ceil((TARGET_TIMEOUT-(now-c.started))/1000)),
-      continuous:c.firstValid===null?0:Math.min(SAMPLE_SPAN_MS,Math.max(0,now-c.firstValid))});}
+      continuous:c.firstValid===null?0:Math.min(c.config.spanMs,Math.max(0,now-c.firstValid)),settling:Math.max(0,c.config.settleMs-(now-c.started)),quality:c.quality});}
   };
   const lastValid=useRef(0);
   const mousePoint=useRef<Point|null>(null);
@@ -178,10 +180,7 @@ export default function Root() {
     if(current!=='gaze' && current!=='mouse')return;
     if(document.hidden){stop('Вкладка скрыта — камера выключена.');return;}
     setCursor(validPoint(display,innerWidth,innerHeight)?display:null);
-    let hit=classify(point);
-    // A large raw move to another region interrupts dwell while the filter
-    // catches up. Small boundary jitter can still be stabilized.
-    if(point&&raw&&Math.hypot(raw.x-point.x,raw.y-point.y)>.09*Math.min(innerWidth,innerHeight)&&classify(raw)!==hit)hit=null;
+    const hit=guardedHit(point,raw,innerWidth,innerHeight,classify);
     const result=engine.current.feed(hit,performance.now(),holdRef.current);
     setDwell(result);
     if(result.activation)activateRef.current(result.activation);
@@ -199,7 +198,7 @@ export default function Root() {
     else setTracking(false);
     const actualSignal:Signal=valid?'estimate':point?'out-of-screen':signal;
     monitor.current.add(now,actualSignal,valid);
-    const filtered=trackerRef.current==='webgazer'?smoother.current.filter(valid?point:null,now,innerWidth,innerHeight,smoothRef.current):(valid?point:null);
+    const filtered=smoother.current.filter(valid?point:null,now,innerWidth,innerHeight,smoothRef.current);
     const display=rawRef.current?(valid?point:null):filtered;
     const intervalMs=lastSample.current===null?null:Math.max(0,Math.round(now-lastSample.current));
     lastSample.current=now;
@@ -213,10 +212,14 @@ export default function Root() {
       const c=calibration.current;
       const session=camera.current;
       const sample=session?.rawTraining&&c.index<TRAIN.length?point:(valid?point:null);
-      const metricCount=c.metrics.length;
+      const metricCount=c.metrics.length;const previousQuality=c.quality;
       const result=c.step(now,sample,innerWidth,innerHeight,p=>session?.record(p),
         (target,samples,index)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight));
       updateCalProgress(now);
+      if(c.quality&&c.quality!==previousQuality){
+        const q=c.quality;
+        log({kind:'target-quality',index:q.index,count:q.count,spreadPx:Math.round(q.spreadPx),spreadPct:Math.round(q.spreadPct*10)/10,attempts:q.attempts,accepted:q.accepted});
+      }
       if(c.metrics.length>metricCount){
         const m=c.metrics[c.metrics.length-1];
         log({kind:'validation',index:c.index,medianPx:Number.isFinite(m.medianPx)?Math.round(m.medianPx):null,within18Pct:Math.round(m.within18Pct),count:m.count,pass:m.pass});
@@ -230,7 +233,7 @@ export default function Root() {
         }else{
           invalidate();setAccuracy(c.summary());updateMode('camera-paused');
           const detail=c.index>=TARGETS.length?'Проверка четырёх точек не пройдена: ошибка слишком велика.':
-            'Точка '+(c.index+1)+'/13: '+c.samples.length+'/'+REQUIRED_SAMPLES+' измерений'+
+            'Точка '+(c.index+1)+'/13: '+c.samples.length+'/'+c.config.requiredSamples+' измерений'+
             (c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(monitor.current.snapshot(now).signal);
           setMessage(c.failure||('Калибровка не пройдена. '+detail+' Поправьте свет и положение камеры; повторите.'));
         }
@@ -261,10 +264,10 @@ export default function Root() {
     const session=camera.current;
     if(!session||(session.beginEyeSetup&&!eyeReady.current)||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
     invalidate();resetDwell();setChoice(null);updateMode('calibrating');
-    calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0});setMessage('Смотрите на выделенную точку. Переходы автоматические, нажимать не нужно.');
+    calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0,settling:CALIBRATION_PROFILES[calProfileRef.current].settleMs,quality:null});setMessage('Смотрите только на жёлтую точку, не следите за курсором. Переходы автоматические.');
     try{
       await session.clear();
-      if(camera.current===session&&modeRef.current==='calibrating'){calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit);logTarget(calibration.current);}
+      if(camera.current===session&&modeRef.current==='calibrating'){calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit,calProfileRef.current);recordSettings();logTarget(calibration.current);}
     }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
   }
   function enableGaze(){
@@ -313,7 +316,7 @@ export default function Root() {
       }
       if(modeRef.current==='calibrating'&&calibration.current&&now-calibration.current.started>TARGET_TIMEOUT){
         const c=calibration.current;const snap=monitor.current.snapshot(now);
-        invalidate();pause('Калибровка остановлена: точка '+(c.index+1)+'/13, '+c.samples.length+'/'+REQUIRED_SAMPLES+' измерений'+(c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(snap.signal)+' Проверьте кадр и повторите калибровку.');
+        invalidate();pause(c.timeoutMessage()||'Калибровка остановлена: точка '+(c.index+1)+'/13, '+c.samples.length+'/'+c.config.requiredSamples+' измерений'+(c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(snap.signal)+' Проверьте кадр и повторите калибровку.');
       }
     },80);
     const move=(e:PointerEvent)=>{if(modeRef.current==='mouse')mousePoint.current={x:e.clientX,y:e.clientY};};
@@ -334,6 +337,10 @@ export default function Root() {
 
   const gazeActive=mode==='gaze'||mode==='mouse';
   const cameraOn=mode!=='manual'&&mode!=='mouse';
+  const calConfig=CALIBRATION_PROFILES[calProfile];
+  const collectionProgress=Math.min(1,calProgress.samples/calConfig.requiredSamples,calProgress.continuous/calConfig.spanMs);
+  const haloPhase=calProgress.settling>0?'settling':calProfile==='precise'&&step<TRAIN.length&&calProgress.limit>0&&calProgress.recorded<calProgress.limit?'recording':'collecting';
+  const haloProgress=Math.max(0,Math.min(100,Math.round(100*(haloPhase==='settling'?1-calProgress.settling/calConfig.settleMs:haloPhase==='recording'?calProgress.recorded/calProgress.limit:collectionProgress))));
   return <main className="shell">
     <div inert={mode==='calibrating'}>
     <header className="header"><div><p className="eyebrow">SRW · ВЗГЛЯД</p><h1>Доска общения</h1></div>
@@ -356,6 +363,9 @@ export default function Root() {
         <option value={1000}>1 с</option><option value={1500}>1,5 с</option><option value={2000}>2 с</option><option value={3000}>3 с</option>
       </select></label>
     </div>
+    {cameraOn&&mode!=='starting'&&mode!=='gaze'&&<div className="cal-profile"><label htmlFor="cal-profile">Режим калибровки </label><select id="cal-profile" value={calProfile} disabled={mode==='calibrating'} onChange={e=>{const profile=e.target.value as CalibrationProfile;calProfileRef.current=profile;setCalProfile(profile);if(calibratedRef.current){invalidate();resetDwell();setMessage('Режим изменён. Пройдите калибровку заново.');}recordSettings();}}>
+      <option value="quick">Быстрая (обычная)</option><option value="precise">Точная (медленнее)</option>
+    </select><small>{calProfile==='precise'?'1,5 с на перевод взгляда + 2 с сбора; 13 точек. У WebGazer дополнительно 5 образцов перед сбором. При нестабильных измерениях возможен повтор.':'0,8 с на перевод взгляда + 1,1 с сбора; 13 точек.'}</small></div>}
     <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
     {(cameraOn||phaseError)&&<div className="startup-status"><strong>Этап: {phaseText[startupPhase]}{mode==='starting'?' · '+phaseElapsed+' с':''}</strong>{phaseError&&<span>Ошибка: {phaseError}</span>}</div>}
     <details className="record-controls" onToggle={()=>{if(modeRef.current==='gaze')pause('Отладочная панель открыта. Выбор на паузе.');}}>
@@ -369,10 +379,10 @@ export default function Root() {
        <span>{recordStatus.active?'● Запись':recordStatus.reason?'Запись остановлена':'Запись выключена'} · {Math.round(recordStatus.elapsedMs/1000)} с · {recordStatus.count} событий</span>
       </div>
       <div className="debug-buttons">
-       <label className="hold">Сглаживание WebGazer <select aria-label="Сглаживание WebGazer" value={smoothProfile} onChange={e=>changeSmooth(e.target.value as SmoothProfile)}><option value="balanced">Стабильное</option><option value="responsive">Быстрое</option><option value="off">Выключено</option></select></label>
+       <label className="hold">Сглаживание взгляда <select aria-label="Сглаживание взгляда" value={smoothProfile} onChange={e=>changeSmooth(e.target.value as SmoothProfile)}><option value="balanced">Стабильное</option><option value="responsive">Быстрое</option><option value="off">Выключено</option></select></label>
        <label><input type="checkbox" checked={showRaw} onChange={e=>changeRaw(e.target.checked)}/> Показывать сырой курсор (не меняет фильтр выбора)</label>
       </div>
-      <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. WebEyeTrack сохраняет собственную фильтрацию.</p>
+      <p>Калибровка и четыре проверочные точки всегда используют исходные оценки движка. Оба движка используют выбранное дополнительное сглаживание курсора и выбора; WebEyeTrack сохраняет внутренний фильтр Калмана. Сырые измерения для калибровки не меняются.</p>
     </details>
     {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
     {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
@@ -401,15 +411,22 @@ export default function Root() {
        {recordStatus.active&&<button className="calibration-action recording-stop" onClick={()=>endRecording()}>● Стоп записи</button>}
        <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
       </div>
-      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length}</strong><br/>Смотрите на жёлтую точку. Голубое кольцо — оценка взгляда, не кнопка. Янтарное пунктирное — устаревшая оценка, не засчитывается. Проверка всегда по исходной оценке.</div>
+      <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — предварительная оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель, проверка по исходным измерениям.'} Внешний круг цели показывает ход сбора. Янтарная оценка не засчитывается.</div>
       <div className="calibration-debug" data-signal={diagnostic.signal}>
         <strong>{signalText(diagnostic.signal)}</strong>
         {trackerId==='webeyetrack'&&<span>Левый глаз: {eyes?.left?.toFixed(3)??'—'} / {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / {eyes?.rightThreshold?.toFixed(3)??'—'}</span>}
-        <span>{Math.min(calProgress.samples,REQUIRED_SAMPLES)}/{REQUIRED_SAMPLES} измерений · {Math.round(calProgress.continuous)} / {SAMPLE_SPAN_MS} мс · осталось {calProgress.remaining} с</span>
+        {calProgress.settling>0&&<span>Перевод взгляда · {(calProgress.settling/1000).toFixed(1)} с</span>}
+        <span>{Math.min(calProgress.samples,CALIBRATION_PROFILES[calProfile].requiredSamples)}/{CALIBRATION_PROFILES[calProfile].requiredSamples} измерений · {Math.round(calProgress.continuous)} / {CALIBRATION_PROFILES[calProfile].spanMs} мс · осталось {calProgress.remaining} с</span>
+        {calProgress.quality&&<span className={calProgress.quality.accepted?'':'quality-warn'}>Точка {calProgress.quality.index}: разброс {Math.round(calProgress.quality.spreadPx)} px (80% оценок, не ошибка){calProgress.quality.accepted?'':' · повтор сбора '+calProgress.quality.attempts+'/3; смотрите спокойно'}</span>}
         {step<TRAIN.length&&calProgress.limit>0&&<span>Образцы WebGazer: {calProgress.recorded}/{calProgress.limit}</span>}
-        <progress value={Math.min(calProgress.samples,REQUIRED_SAMPLES)} max={REQUIRED_SAMPLES} aria-label="Прогресс измерений"/>
+        <progress value={Math.min(calProgress.samples,CALIBRATION_PROFILES[calProfile].requiredSamples)} max={CALIBRATION_PROFILES[calProfile].requiredSamples} aria-label="Прогресс измерений"/>
       </div>
-      <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}/>
+      <span className="calibration-target" style={{left:TARGETS[step][0]*100+'%',top:TARGETS[step][1]*100+'%'}}>
+        <svg className="target-halo" data-phase={haloPhase} data-progress={haloProgress} viewBox="0 0 76 76" aria-hidden="true">
+          <circle className="target-halo-track" cx="38" cy="38" r="32" />
+          <circle className="target-halo-progress" cx="38" cy="38" r="32" pathLength="100" strokeDasharray={haloProgress+' 100'} />
+        </svg>
+      </span>
       {showPreview&&<CameraPreview session={camera.current} side={TARGETS[step][0]>.65?'left':'right'} onHide={()=>togglePreview(false)}/>}
     </div>}
     {diagnosticView&&cameraOn&&focused.current&&(()=>{

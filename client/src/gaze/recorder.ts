@@ -1,3 +1,4 @@
+import type {CalibrationProfile} from './calibration';
 import type {EyeDebug} from './eyeOpening';
 import type {Point} from './dwell';
 import type {EngineId,Signal,EnginePhase,ErrorCode,FrameTiming,ModelProvider} from '../Camera/session';
@@ -29,9 +30,10 @@ export type DiagnosticEvent=
  |(EventBase&{kind:'state';phase?:EnginePhase;errorCode?:ErrorCode;previous?:RecordMode})
  |(EventBase&{kind:'switch';to:EngineId})
  |(EventBase&{kind:'target';index:number;target:Point;recorded:number;samples:number})
+ |(EventBase&{kind:'target-quality';index:number;count:number;spreadPx:number;spreadPct:number;attempts:number;accepted:boolean})
  |(EventBase&{kind:'validation';index:number;medianPx:number|null;within18Pct:number;count:number;pass:boolean})
  |(EventBase&{kind:'signal';signal:Signal;fps:number;valid:number;total:number})
- |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;width:number;height:number});
+ |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;calibrationProfile?:CalibrationProfile;width:number;height:number});
 type Row=DiagnosticEvent&{tMs:number};
 export type RecordingStatus={active:boolean;count:number;elapsedMs:number;reason:'manual'|'duration-limit'|'record-limit'|'hidden'|null};
 export class GazeRecorder {
