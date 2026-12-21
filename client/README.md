@@ -8,3 +8,5 @@ npm test
 npm run build
 npm start
 ```
+
+[Экспериментальная оценка двух глаз: использование, методика и ограничения](docs/binocular.md).

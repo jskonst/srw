@@ -1,3 +1,4 @@
+import type {ResearchEstimate,ResearchState,ResearchComparison} from './binocular';
 import type {CalibrationProfile} from './calibration';
 import type {EyeDebug} from './eyeOpening';
 import type {Point} from './dwell';
@@ -25,15 +26,16 @@ export function normalized(p:Point|null,width:number,height:number):Point|null{
 }
 type EventBase={engine:EngineId;mode:RecordMode};
 export type DiagnosticEvent=
- |(EventBase&{kind:'sample';signal:Signal;raw:Point|null;filtered:Point|null;intervalMs:number|null;target:number|null;targetSamples:number;targetRecords:number;latencyMs?:number;errorCode?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming})
+ |(EventBase&{kind:'sample';signal:Signal;raw:Point|null;filtered:Point|null;intervalMs:number|null;target:number|null;targetSamples:number;targetRecords:number;latencyMs?:number;errorCode?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming;research?:{state:ResearchState;estimate:ResearchEstimate|null;leftWeight?:number;disagreementLimit?:number}})
  |(EventBase&{kind:'provider';provider:ModelProvider})
  |(EventBase&{kind:'state';phase?:EnginePhase;errorCode?:ErrorCode;previous?:RecordMode})
  |(EventBase&{kind:'switch';to:EngineId})
  |(EventBase&{kind:'target';index:number;target:Point;recorded:number;samples:number})
  |(EventBase&{kind:'target-quality';index:number;count:number;spreadPx:number;spreadPct:number;attempts:number;accepted:boolean})
+ |(EventBase&{kind:'research-validation';comparison:ResearchComparison})
  |(EventBase&{kind:'validation';index:number;medianPx:number|null;within18Pct:number;count:number;pass:boolean})
  |(EventBase&{kind:'signal';signal:Signal;fps:number;valid:number;total:number})
- |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;calibrationProfile?:CalibrationProfile;width:number;height:number});
+ |(EventBase&{kind:'settings';smoothing:SmoothProfile;showRaw:boolean;calibrationProfile?:CalibrationProfile;binocularExperiment?:boolean;width:number;height:number});
 type Row=DiagnosticEvent&{tMs:number};
 export type RecordingStatus={active:boolean;count:number;elapsedMs:number;reason:'manual'|'duration-limit'|'record-limit'|'hidden'|null};
 export class GazeRecorder {

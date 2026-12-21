@@ -1,8 +1,9 @@
+import type {ResearchFrame} from '../gaze/binocular';
 import type {EyeDebug} from '../gaze/eyeOpening';
 import type { Point } from '../gaze/dwell';
 import {EngineError,cameraError,phaseText,type GazeSession,type Signal,type EnginePhase,type ErrorCode,type FrameTiming,type ModelProvider} from './session';
 import {fitAffine,applyAffine,representative,type Affine,type Pair} from '../gaze/affine';
-type Reply={type:'ready';provider?:ModelProvider}|{type:'phase';phase:'backend'|'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
+type Reply={type:'ready';provider?:ModelProvider}|{type:'phase';phase:'backend'|'wasm'|'cnn'|'warmup'}|{type:'point';id:number;point:Point|null;signal?:Signal;code?:ErrorCode;eyes?:EyeDebug;timing?:FrameTiming;research?:ResearchFrame}|{type:'error';phase?:EnginePhase;code?:ErrorCode;message?:string};
 const MAX_FRAME_AGE=650;
 export class WebEyeTrackSession implements GazeSession {
  readonly rawTraining=true;
@@ -21,8 +22,10 @@ export class WebEyeTrackSession implements GazeSession {
  private cancelInit:(()=>void)|null=null;
  private pairs:Pair[]=[];
  private affine:Affine|null=null;
+ private experiment=false;
+ private researchActive=false;
 
- async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming,visualOnly?:Point)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void,onProvider?:(provider:ModelProvider)=>void):Promise<boolean>{
+ async start(onSample:(p:Point|null,signal?:Signal,latencyMs?:number,errorCode?:ErrorCode,eyes?:EyeDebug,timing?:FrameTiming,visualOnly?:Point,research?:ResearchFrame)=>void,onFailure?:(message:string,code?:ErrorCode)=>void,onPhase?:(phase:EnginePhase)=>void,onProvider?:(provider:ModelProvider)=>void):Promise<boolean>{
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new EngineError('camera-permission','unsupported','Для камеры нужен HTTPS или localhost');
   if(typeof Worker==='undefined'||typeof WebAssembly==='undefined'||typeof OffscreenCanvas==='undefined')
     throw new EngineError('worker','unsupported','Браузер не поддерживает Web Worker/WASM/OffscreenCanvas. Попробуйте обновлённый Chromium или WebGazer.');
@@ -104,7 +107,7 @@ export class WebEyeTrackSession implements GazeSession {
     if(!Number.isFinite(screen.x)||!Number.isFinite(screen.y)){onSample(null,'no-estimate',age,undefined,m.eyes,m.timing);return;}
     // This extra parameter is visual feedback only: never a training or dwell sample.
     if(age>MAX_FRAME_AGE){onSample(null,'stale',age,undefined,undefined,m.timing,screen);return;}
-    onSample(screen,'estimate',age,undefined,m.eyes,m.timing);
+    onSample(screen,'estimate',age,undefined,m.eyes,m.timing,undefined,this.researchActive&&m.research?.frameId===m.id?m.research:undefined);
    };
    const loop=()=>{
     if(this.stopped)return;
@@ -123,15 +126,22 @@ export class WebEyeTrackSession implements GazeSession {
    phase('ready');this.raf=requestAnimationFrame(loop);return true;
   }catch(e){if(this.stopped)return false;this.stop();throw e;}
  }
- beginEyeSetup(){if(this.stopped)return;this.eyeSetupStarted=true;this.ignoreThrough=this.serial;this.affine=null;this.pairs=[];this.worker?.postMessage({type:'eye-setup'});}
+ beginEyeSetup(){if(this.stopped)return;this.eyeSetupStarted=true;this.ignoreThrough=this.serial;this.affine=null;this.pairs=[];this.cancelExperiment();this.worker?.postMessage({type:'eye-setup'});}
  getStream(){return this.stream;}
  record(_target:Point){} // training uses only completed target coordinates, not eye images
- async clear(){this.pairs=[];this.affine=null;}
- completeTarget(target:Point,samples:Point[],index:number,width:number,height:number){
+ setExperiment(enabled:boolean){this.experiment=enabled;this.cancelExperiment();}
+ cancelExperiment(){if(!this.researchActive)return;this.researchActive=false;this.ignoreThrough=this.serial;this.worker?.postMessage({type:'bino-reset',enabled:false});}
+ async clear(){
+  this.pairs=[];this.affine=null;this.cancelExperiment();
+  // Only an explicit calibration run starts retaining temporary features.
+  if(this.experiment){this.researchActive=true;this.ignoreThrough=this.serial;this.worker?.postMessage({type:'bino-reset',enabled:true});}
+ }
+ completeTarget(target:Point,samples:Point[],index:number,width:number,height:number,ids:(number|null)[]=[]){
   if(this.stopped||this.affine||index!==this.pairs.length)throw new Error('Калибровка прервана');
   const raw=representative(samples);
   this.pairs.push({raw:{x:raw.x/width,y:raw.y/height},target:{x:target.x/width,y:target.y/height}});
   if(this.pairs.length===9){this.affine=fitAffine(this.pairs);this.pairs=[];}
+  if(this.researchActive)this.worker?.postMessage({type:'bino-train',index,ids,target:{x:target.x/width,y:target.y/height},width,height});
  }
  stop(){
   if(this.stopped)return;

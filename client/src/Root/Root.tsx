@@ -1,3 +1,4 @@
+import type {ResearchFrame,ResearchComparison,ResearchState} from '../gaze/binocular';
 import {visualEstimate,visualExpired,visualAge,visualDirection,type VisualEstimate} from '../gaze/visualEstimate';
 import type {EyeDebug} from '../gaze/eyeOpening';
 import type {FrameTiming,ModelProvider} from '../Camera/session';
@@ -51,6 +52,25 @@ function speakLocally(text:string):boolean {
   return true;
 }
 
+const researchText:Record<ResearchState,string>={
+ collecting:'Сбор девяти обучающих точек',
+ ready:'Две карты настроены; объединение при согласии оценок',
+ 'insufficient-geometry':'Недостаточно видимых ориентиров обоих глаз для эксперимента',
+ 'unstable-fit':'Не удалось надёжно настроить обе карты'
+};
+function ResearchReport({metrics}:{metrics:ResearchComparison[]}){
+ const methods=[['baseline','Базовая CNN'],['left','Левый глаз'],['right','Правый глаз'],['fused','Объединение']] as const;
+ return <section className="research-report" aria-label="Сравнение методов взгляда">
+ <strong>Эксперимент · {metrics.length}/4 независимых точек</strong>
+ <p>Одинаковые принятые базовой моделью кадры; пропуски и выходы за экран считаются ошибками. Не управляет карточками.</p>
+ {methods.map(([key,label])=>{
+  const rows=metrics.map(m=>m[key]),count=rows.reduce((s,m)=>s+m.count,0),available=rows.reduce((s,m)=>s+m.available,0);
+  return <div key={key} data-method={key}><b>{label}:</b> {rows.filter(m=>m.pass).length}/{metrics.length} точек · доступно {available}/{count} · ошибки точек {rows.map(m=>m.medianPx===null?'—':Math.round(m.medianPx)+' px').join(' / ')} · в допуске {rows.map(m=>Math.round(m.within18Pct)+'%').join(' / ')}</div>;
+ })}
+ <small>Показатель каждой точки — медианная ошибка; пороги те же, что у базовой проверки. Экспериментальная оценка не используется для выбора.</small>
+ </section>;
+}
+
 export default function Root() {
   const [mode,setMode]=useState<Mode>('manual');
   const modeRef=useRef<Mode>('manual');
@@ -66,6 +86,13 @@ export default function Root() {
   const [trackerId,setTrackerId]=useState<EngineId>('webgazer');
   const trackerRef=useRef<EngineId>('webgazer');
   const [accuracy,setAccuracy]=useState('');
+  const [experiment,setExperiment]=useState(false);
+  const experimentRef=useRef(false);
+  const [showResearch,setShowResearch]=useState(false);
+  const [researchFrame,setResearchFrame]=useState<ResearchFrame|null>(null);
+  const [researchState,setResearchState]=useState<ResearchState>('collecting');
+  const [researchMetrics,setResearchMetrics]=useState<ResearchComparison[]>([]);
+  const lastResearch=useRef(0);
   const [calProfile,setCalProfile]=useState<CalibrationProfile>('quick');
   const calProfileRef=useRef<CalibrationProfile>('quick');
   const smoother=useRef(new GazeSmoother());
@@ -82,7 +109,7 @@ export default function Root() {
   const [phaseElapsed,setPhaseElapsed]=useState(0);
   const [phaseError,setPhaseError]=useState<ErrorCode|null>(null);
   const log=(event:Payload,now=performance.now())=>recorder.current.add(now,{engine:trackerRef.current,mode:modeRef.current,...event} as DiagnosticEvent);
-  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,calibrationProfile:calProfileRef.current,width:innerWidth,height:innerHeight});
+  const recordSettings=()=>log({kind:'settings',smoothing:smoothRef.current,showRaw:rawRef.current,calibrationProfile:calProfileRef.current,binocularExperiment:experimentRef.current,width:innerWidth,height:innerHeight});
   const logTarget=(c:Calibration)=>{
     if(c.index>=TARGETS.length)return;
     const [x,y]=TARGETS[c.index];
@@ -144,16 +171,17 @@ export default function Root() {
 
   const updateMode=(next:Mode)=>{const previous=modeRef.current;modeRef.current=next;setMode(next);if(previous!==next)log({kind:'state',previous,phase:phaseRef.current});};
   const setChoice=(next:Card|null)=>{pendingRef.current=next;setPending(next);};
-  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);setAccuracy('');};
-  const resetDwell=()=>{setDwell(engine.current.reset());smoother.current.reset();setCursor(null);clearDiagnosticCursor();};
+  const invalidate=()=>{calibratedRef.current=false;setCalibrated(false);setAccuracy('');setResearchMetrics([]);};
+  const resetDwell=()=>{setDwell(engine.current.reset());smoother.current.reset();setCursor(null);clearDiagnosticCursor();setResearchFrame(null);};
   const stop=(reason='Камера выключена. Выбор возможен вручную.',preserveError=false)=>{
-    camera.current?.stop(); camera.current=null; calibration.current=null;
+    camera.current?.stop(); camera.current=null; calibration.current=null;experimentRef.current=false;setExperiment(false);setShowResearch(false);setResearchFrame(null);setResearchState('collecting');setResearchMetrics([]);
     invalidate(); resetDwell();setChoice(null);setTracking(false);lastValid.current=0;
     monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setShowPreview(false);eyeReady.current=false;eyesRef.current=null;setEyes(null);setEyeSetup(false);setupSince.current=0;frameStats.current=null;setFrameStatsView(null);providerRef.current=null;setProvider(null);
     mousePoint.current=null;lastSample.current=null;if(!preserveError)setPhase('stopped');updateMode('manual');setMessage(reason);
   };
   const pause=(reason='Управление взглядом на паузе. Для продолжения нажмите кнопку вручную.')=>{
     const current=modeRef.current;
+    if(current==='calibrating')camera.current?.cancelExperiment?.();
     resetDwell();setChoice(null);calibration.current=null;
     if(current==='mouse'){mousePoint.current=null;updateMode('manual');}
     else if(camera.current){updateMode('camera-paused');}
@@ -185,14 +213,17 @@ export default function Root() {
     setDwell(result);
     if(result.activation)activateRef.current(result.activation);
   }
-  const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate',latencyMs?:number,errorCode?:ErrorCode,eyeDebug?:EyeDebug,timing?:FrameTiming,visualOnly?:Point)=>{
+  const receive=(point:Point|null,signal:Signal=point?'estimate':'no-estimate',latencyMs?:number,errorCode?:ErrorCode,eyeDebug?:EyeDebug,timing?:FrameTiming,visualOnly?:Point,research?:ResearchFrame)=>{
     const now=performance.now();
     // Camera processing may continue while an inactive window is paused, but
     // neither debug nor input state is repopulated until focus returns.
-    if(!focused.current||document.hidden){setCursor(null);clearDiagnosticCursor();return;}
+    if(!focused.current||document.hidden){setCursor(null);clearDiagnosticCursor();setResearchFrame(null);return;}
     diagnosticCursor.current=trackerRef.current==='webeyetrack'?visualEstimate(point,visualOnly,latencyMs,now,innerWidth,innerHeight):null;
     setDiagnosticView(diagnosticCursor.current?{estimate:diagnosticCursor.current,age:visualAge(diagnosticCursor.current,now)}:null);
     if(trackerRef.current==='webeyetrack'){frameStats.current={timing,latency:latencyMs};eyesRef.current=eyeDebug??null;if(eyeDebug?.ready&&!eyeReady.current){eyeReady.current=true;setEyeSetup(false);setMessage('Открытие глаз настроено. Теперь пройдите калибровку 9+4 точки.');}}
+    if(experimentRef.current&&research&&point){
+      lastResearch.current=now;setResearchState(research.state);setResearchFrame(research);
+    }else setResearchFrame(null);
     const valid=validPoint(point,innerWidth,innerHeight);
     if(valid){lastValid.current=now;setTracking(true);}
     else setTracking(false);
@@ -204,7 +235,9 @@ export default function Root() {
     lastSample.current=now;
     log({kind:'sample',signal:actualSignal,raw:normalized(point,innerWidth,innerHeight),filtered:normalized(filtered,innerWidth,innerHeight),
       intervalMs,target:calibration.current?calibration.current.index+1:null,targetSamples:calibration.current?.samples.length??0,targetRecords:calibration.current?.recorded??0,
-      ...(Number.isFinite(latencyMs)?{latencyMs:Math.round(latencyMs!)}:{}),...(errorCode?{errorCode}:{}),...(eyeDebug?{eyes:eyeDebug}:{}),...(timing?{timing}:{})},now);
+      ...(Number.isFinite(latencyMs)?{latencyMs:Math.round(latencyMs!)}:{}),...(errorCode?{errorCode}:{}),...(eyeDebug?{eyes:eyeDebug}:{}),...(timing?{timing}:{}),...(experimentRef.current&&research?{research:{state:research.state,
+      estimate:research.estimate?{left:normalized(research.estimate.left,1,1),right:normalized(research.estimate.right,1,1),fused:normalized(research.estimate.fused,1,1)}:null,
+      ...(research.leftWeight!==undefined?{leftWeight:Math.round(research.leftWeight*1000)/1000,disagreementLimit:Math.round((research.disagreementLimit??0)*1000)/1000}:{})}}:{})},now);
     // Always show a real current estimate in setup/calibration, explicitly
     // uncalibrated. Never invent or clamp a point when no estimate exists.
     if(modeRef.current!=='gaze'&&modeRef.current!=='mouse')setCursor(display);
@@ -214,7 +247,7 @@ export default function Root() {
       const sample=session?.rawTraining&&c.index<TRAIN.length?point:(valid?point:null);
       const metricCount=c.metrics.length;const previousQuality=c.quality;
       const result=c.step(now,sample,innerWidth,innerHeight,p=>session?.record(p),
-        (target,samples,index)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight));
+        (target,samples,index,ids)=>session?.completeTarget?.(target,samples,index,innerWidth,innerHeight,ids),experimentRef.current?research:undefined);
       updateCalProgress(now);
       if(c.quality&&c.quality!==previousQuality){
         const q=c.quality;
@@ -223,6 +256,7 @@ export default function Root() {
       if(c.metrics.length>metricCount){
         const m=c.metrics[c.metrics.length-1];
         log({kind:'validation',index:c.index,medianPx:Number.isFinite(m.medianPx)?Math.round(m.medianPx):null,within18Pct:Math.round(m.within18Pct),count:m.count,pass:m.pass});
+        if(c.experiment){const comparison=c.researchMetrics.at(-1)!;log({kind:'research-validation',comparison});}
       }
       if(result==='next'){setStep(c.index);smoother.current.reset();logTarget(c);}
       if(result==='passed'||result==='failed'){
@@ -237,6 +271,7 @@ export default function Root() {
             (c.recordLimit!==undefined&&c.index<TRAIN.length?' · образцы '+c.recorded+'/'+c.recordLimit:'')+'. '+signalText(monitor.current.snapshot(now).signal);
           setMessage(c.failure||('Калибровка не пройдена. '+detail+' Поправьте свет и положение камеры; повторите.'));
         }
+        if(c.experiment){setResearchMetrics([...c.researchMetrics]);if(result==='failed'&&c.index<TRAIN.length)session?.cancelExperiment?.();}
       }
     }else if(modeRef.current==='gaze')feed(filtered,valid?point:null,display);
   };
@@ -248,7 +283,7 @@ export default function Root() {
     const session:GazeSession=trackerRef.current==='webeyetrack'?new WebEyeTrackSession():new CameraSession();camera.current=session;setStarting(true);updateMode('starting');
     resetDwell();invalidate();setChoice(null);lastSample.current=null;monitor.current=new SignalMonitor();setDiagnostic(initialSignal);setMessage('Загрузка локальной модели и запрос камеры. Микрофон не запрашивается.');
     try{
-      const ok=await session.start((p,signal,latency,code,eyes,timing,visual)=>{if(camera.current===session)receiveRef.current(p,signal,latency,code,eyes,timing,visual);},
+      const ok=await session.start((p,signal,latency,code,eyes,timing,visual,research)=>{if(camera.current===session)receiveRef.current(p,signal,latency,code,eyes,timing,visual,research);},
         (message,code)=>{if(camera.current===session){setPhase(phaseRef.current,code??'unknown');stop(message,true);}},
         phase=>{if(camera.current===session)setPhase(phase);},info=>{if(camera.current===session){providerRef.current=info;setProvider(info);log({kind:'provider',provider:info});}});
       if(ok&&camera.current===session){updateMode('camera-ready');setMessage(session.beginEyeSetup?'Камера включена. Сначала настройте открытие глаз, затем калибровку.':'Камера включена. Откройте предпросмотр, разместите лицо по центру кадра и начните калибровку.');}
@@ -256,18 +291,26 @@ export default function Root() {
       if(camera.current===session){setPhase(error instanceof EngineError?error.phase:phaseRef.current,error instanceof EngineError?error.code:'unknown');stop(error instanceof Error?'Камера недоступна: '+error.message:'Камера недоступна.',true);}
     }finally{setStarting(false);}
   }
+  function changeExperiment(enabled:boolean){
+    const session=camera.current;if(!session?.setExperiment||modeRef.current==='calibrating')return;
+    if(modeRef.current==='gaze')pause();
+    experimentRef.current=enabled;setExperiment(enabled);setShowResearch(false);setResearchFrame(null);setResearchState('collecting');setResearchMetrics([]);
+    session.setExperiment(enabled);if(enabled)invalidate();
+    resetDwell();setMessage(enabled?'Эксперимент включён: пройдите 9+4 точки. Карточками по-прежнему управляет только базовый движок.':'Эксперимент выключен.');recordSettings();
+  }
+  function toggleResearch(){if(modeRef.current==='gaze')pause('Экспериментальная отладка изменена; выбор на паузе.');setShowResearch(v=>!v);}
   function startEyeSetup(){
     const session=camera.current;if(!session?.beginEyeSetup||!['camera-ready','camera-paused','gaze'].includes(modeRef.current))return;
-    pause('Смотрите естественно на центр экрана, не нужно специально моргать или широко открывать глаза.');invalidate();eyesRef.current=null;setEyes(null);eyeReady.current=false;setEyeSetup(true);setupSince.current=performance.now();session.beginEyeSetup();
+    pause('Смотрите естественно на центр экрана, не нужно специально моргать или широко открывать глаза.');invalidate();eyesRef.current=null;setEyes(null);eyeReady.current=false;setEyeSetup(true);setupSince.current=performance.now();setResearchFrame(null);setResearchState('collecting');session.beginEyeSetup();
   }
   async function startCalibration(){
     const session=camera.current;
     if(!session||(session.beginEyeSetup&&!eyeReady.current)||!['camera-ready','camera-paused','gaze','calibrating'].includes(modeRef.current))return;
-    invalidate();resetDwell();setChoice(null);updateMode('calibrating');
+    invalidate();resetDwell();setChoice(null);setResearchState('collecting');updateMode('calibrating');
     calibration.current=null;setStep(0);setCalProgress({samples:0,recorded:0,limit:session.calibrationRecordLimit??0,remaining:Math.ceil(TARGET_TIMEOUT/1000),continuous:0,settling:CALIBRATION_PROFILES[calProfileRef.current].settleMs,quality:null});setMessage('Смотрите только на жёлтую точку, не следите за курсором. Переходы автоматические.');
     try{
       await session.clear();
-      if(camera.current===session&&modeRef.current==='calibrating'){calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit,calProfileRef.current);recordSettings();logTarget(calibration.current);}
+      if(camera.current===session&&modeRef.current==='calibrating'){calibration.current=new Calibration(performance.now(),!!session.rawTraining,session.calibrationRecordLimit,calProfileRef.current,experimentRef.current);recordSettings();logTarget(calibration.current);}
     }catch{if(camera.current===session)pause('Не удалось очистить калибровку. Повторите попытку.');}
   }
   function enableGaze(){
@@ -300,6 +343,7 @@ export default function Root() {
         if(expired){setDwell(expired);setCursor(null);}
       }
       if(modeRef.current!=='mouse'&&modeRef.current!=='manual'&&now-lastValid.current>650){setTracking(false);setCursor(null);smoother.current.reset();}
+      if(now-lastResearch.current>650)setResearchFrame(null);
       if(diagnosticCursor.current){
         if(!focused.current||visualExpired(diagnosticCursor.current,now))clearDiagnosticCursor();
         else setDiagnosticView({estimate:diagnosticCursor.current,age:visualAge(diagnosticCursor.current,now)});
@@ -323,8 +367,8 @@ export default function Root() {
     const leave=()=>{mousePoint.current=null;};
     const hidden=()=>{if(document.hidden){stop('Вкладка скрыта — камера выключена.');endRecording('hidden');}};
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();stop('Остановлено клавишей Escape.');}};
-    const resize=()=>{recordSettings();if(camera.current){invalidate();pause('Размер окна изменился. Нужна повторная калибровка.');}else resetDwell();};
-    const blur=()=>{focused.current=false;clearDiagnosticCursor();setCursor(null);if(['mouse','gaze','calibrating'].includes(modeRef.current))pause('Окно потеряло фокус. Выбор приостановлен.');};
+    const resize=()=>{recordSettings();if(camera.current){if(experimentRef.current){camera.current.setExperiment?.(true);setResearchState('collecting');}invalidate();pause('Размер окна изменился. Нужна повторная калибровка.');}else resetDwell();};
+    const blur=()=>{focused.current=false;clearDiagnosticCursor();setCursor(null);setResearchFrame(null);if(['mouse','gaze','calibrating'].includes(modeRef.current))pause('Окно потеряло фокус. Выбор приостановлен.');};
     const focus=()=>{focused.current=true;};
     window.addEventListener('pointermove',move);document.documentElement.addEventListener('pointerleave',leave);
     window.addEventListener('keydown',key);window.addEventListener('resize',resize);window.addEventListener('blur',blur);window.addEventListener('focus',focus);
@@ -337,6 +381,8 @@ export default function Root() {
 
   const gazeActive=mode==='gaze'||mode==='mouse';
   const cameraOn=mode!=='manual'&&mode!=='mouse';
+  const researchSignal=researchState==='ready'?(researchFrame?.estimate?.fused?'Объединённая оценка есть':researchFrame?.estimate?.left&&researchFrame.estimate.right?'Оценки расходятся — Σ скрыта':'Нет свежей парной оценки'):'';
+
   const calConfig=CALIBRATION_PROFILES[calProfile];
   const collectionProgress=Math.min(1,calProgress.samples/calConfig.requiredSamples,calProgress.continuous/calConfig.spanMs);
   const haloPhase=calProgress.settling>0?'settling':calProfile==='precise'&&step<TRAIN.length&&calProgress.limit>0&&calProgress.recorded<calProgress.limit?'recording':'collecting';
@@ -363,7 +409,7 @@ export default function Root() {
         <option value={1000}>1 с</option><option value={1500}>1,5 с</option><option value={2000}>2 с</option><option value={3000}>3 с</option>
       </select></label>
     </div>
-    {cameraOn&&mode!=='starting'&&mode!=='gaze'&&<div className="cal-profile"><label htmlFor="cal-profile">Режим калибровки </label><select id="cal-profile" value={calProfile} disabled={mode==='calibrating'} onChange={e=>{const profile=e.target.value as CalibrationProfile;calProfileRef.current=profile;setCalProfile(profile);if(calibratedRef.current){invalidate();resetDwell();setMessage('Режим изменён. Пройдите калибровку заново.');}recordSettings();}}>
+    {cameraOn&&mode!=='starting'&&mode!=='gaze'&&<div className="cal-profile"><label htmlFor="cal-profile">Режим калибровки </label><select id="cal-profile" value={calProfile} disabled={mode==='calibrating'} onChange={e=>{const profile=e.target.value as CalibrationProfile;calProfileRef.current=profile;setCalProfile(profile);if(calibratedRef.current){camera.current?.cancelExperiment?.();setResearchState('collecting');invalidate();resetDwell();setMessage('Режим изменён. Пройдите калибровку заново.');}recordSettings();}}>
       <option value="quick">Быстрая (обычная)</option><option value="precise">Точная (медленнее)</option>
     </select><small>{calProfile==='precise'?'1,5 с на перевод взгляда + 2 с сбора; 13 точек. У WebGazer дополнительно 5 образцов перед сбором. При нестабильных измерениях возможен повтор.':'0,8 с на перевод взгляда + 1,1 с сбора; 13 точек.'}</small></div>}
     <p className="status" role="status">{message}{mode==='gaze'&&!tracking?' · Нет сигнала, выбор остановлен.':''}</p>
@@ -387,6 +433,11 @@ export default function Root() {
     {cameraOn&&<div className="signal-status"  data-signal={diagnostic.signal}><strong>{signalText(diagnostic.signal)}</strong><span>Измерения: {diagnostic.fps}/с · в экране {diagnostic.valid}/{diagnostic.total} · {calibrated?'калибровано':'сырая оценка, выбор отключён'}</span></div>}
     {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&<div className="signal-status" data-eye-status={eyes?.status??'unknown'}><strong>{eyeReady.current?'Открытие глаз настроено':eyeSetup?'Настройка глаз: '+(eyes?.count??0)+'/16':'Нужна настройка открытия глаз'}</strong><span>Левый: {eyes?.left?.toFixed(3)??'—'} / порог {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / порог {eyes?.rightThreshold?.toFixed(3)??'—'} · закрытие (оценка): {eyes?.leftBlink?.toFixed(2)??'—'} / {eyes?.rightBlink?.toFixed(2)??'—'}</span>{frameStatsView?.timing&&<span>Последний кадр: {Math.round(frameStatsView.latency??0)} мс · лицо {frameStatsView.timing.detectorMs} · подготовка {frameStatsView.timing.preprocessMs} · CNN {frameStatsView.timing.cnnMs} мс (кадры старше 650 мс отклоняются)</span>}</div>}
     {cameraOn&&provider&&<div className="signal-status" data-provider={provider.backend}><strong>CNN: {provider.backend.toUpperCase()}{provider.simd?' SIMD':''} · {provider.threads} поток</strong><span>Проверочный запуск {provider.warmupMs} мс{provider.fallback?' · резервный CPU ('+provider.fallback+')':''}</span></div>}
+    {cameraOn&&trackerId==='webeyetrack'&&mode!=='starting'&&mode!=='gaze'&&<section className="research-report">
+      <label><input type="checkbox" checked={experiment} onChange={e=>changeExperiment(e.target.checked)}/> Эксперимент: два глаза (только диагностика)</label>
+      {experiment&&<><label><input type="checkbox" checked={showResearch} onChange={toggleResearch}/> Показать оценки Л / П / Σ</label><small>{researchText[researchState]}. {researchSignal}. Л — левый глаз, П — правый, Σ — объединение. Не управляют карточками.</small></>}
+    </section>}
+    {experiment&&mode!=='gaze'&&researchMetrics.length>0&&<ResearchReport metrics={researchMetrics}/>}
     {accuracy&&<p className="accuracy" role="status">{trackerId==='webgazer'?'WebGazer':'WebEyeTrack'}: {accuracy}</p>}
     <div className="neutral" data-neutral>{gazeActive&&dwell.locked?'Посмотрите сюда, чтобы разблокировать выбор':'Нейтральная зона · отдых'}</div>
     {pending ? <section className="confirmation" aria-label="Подтверждение">
@@ -408,12 +459,14 @@ export default function Root() {
       <div className="calibration-actions">
        <button className="calibration-action" aria-pressed={showPreview} onClick={()=>togglePreview(!showPreview)}>{showPreview?'Скрыть камеру':'Показать камеру'}</button>
        <button className="calibration-action" onClick={startCalibration}>Начать заново</button>
+       {experiment&&<button className="calibration-action" onClick={toggleResearch}>{showResearch?'Скрыть Л/П/Σ':'Показать Л/П/Σ'}</button>}
        {recordStatus.active&&<button className="calibration-action recording-stop" onClick={()=>endRecording()}>● Стоп записи</button>}
        <button autoFocus className="stop calibration-stop" onClick={()=>stop('Калибровка отменена. Камера выключена.')}>Стоп (Esc)</button>
       </div>
       <div className="calibration-caption"><strong>{step<TRAIN.length?'Калибровка':'Проверка точности'} · {step+1}/{TARGETS.length} · {calProfile==='precise'?'точная':'быстрая'}</strong><br/><b>Смотрите только на жёлтую точку, не на курсор.</b> {step<TRAIN.length?(trackerId==='webeyetrack'?'Голубое кольцо — предварительная оценка до настройки; совпадать не обязана.':'Голубое кольцо — оценка обучаемой модели; совпадать пока не обязана.'):'Голубое кольцо — оценка после настройки. Эти 4 точки не обучают модель, проверка по исходным измерениям.'} Внешний круг цели показывает ход сбора. Янтарная оценка не засчитывается.</div>
       <div className="calibration-debug" data-signal={diagnostic.signal}>
         <strong>{signalText(diagnostic.signal)}</strong>
+        {experiment&&<span>{researchText[researchState]} {researchSignal} (только диагностика)</span>}
         {trackerId==='webeyetrack'&&<span>Левый глаз: {eyes?.left?.toFixed(3)??'—'} / {eyes?.leftThreshold?.toFixed(3)??'—'} · правый: {eyes?.right?.toFixed(3)??'—'} / {eyes?.rightThreshold?.toFixed(3)??'—'}</span>}
         {calProgress.settling>0&&<span>Перевод взгляда · {(calProgress.settling/1000).toFixed(1)} с</span>}
         <span>{Math.min(calProgress.samples,CALIBRATION_PROFILES[calProfile].requiredSamples)}/{CALIBRATION_PROFILES[calProfile].requiredSamples} измерений · {Math.round(calProgress.continuous)} / {CALIBRATION_PROFILES[calProfile].spanMs} мс · осталось {calProgress.remaining} с</span>
@@ -435,6 +488,10 @@ export default function Root() {
       return direction?<div className={'visual-offscreen '+(estimate.stale?'stale':'')} aria-hidden="true">{direction}<br/>{label}</div>:
        <><span className="cursor diagnostic-cursor" style={{left:estimate.point.x,top:estimate.point.y}} aria-hidden="true"/><div className="visual-offscreen stale" aria-hidden="true">{label}</div></>;
     })()}
+    {experiment&&showResearch&&cameraOn&&focused.current&&researchFrame?.estimate&&(['left','right','fused'] as const).map(method=>{
+      const p=researchFrame.estimate?.[method];if(!p||p.x<0||p.y<0||p.x>=1||p.y>=1)return null;
+      return <span key={method} className={'research-cursor '+method} style={{left:p.x*innerWidth,top:p.y*innerHeight}} aria-hidden="true">{method==='left'?'Л':method==='right'?'П':'Σ'}</span>;
+    })}
     {cursor&&(gazeActive||cameraOn)&&<span className={'cursor '+(cameraOn&&mode!=='gaze'?'raw-cursor':'')} style={{left:cursor.x,top:cursor.y}} aria-hidden="true"/>}
   </main>;
 }

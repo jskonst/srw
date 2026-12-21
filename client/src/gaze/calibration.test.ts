@@ -82,3 +82,27 @@ it('precise validation keeps original thresholds and fails the first bad full ve
  }
  expect(result).toBe('failed');expect(c.validation).toEqual([false,true,true,true]);expect(c.metrics[0].medianPx).toBe(180);
 });
+
+it('experiment compares exactly accepted held-out frames, cannot override failed baseline gate',()=>{
+ for(const baselineFails of [true,false]){
+  const c=new Calibration(0,true,undefined,'quick',true);let t=0,id=0,result='';const trained:(number|null)[][]=[];
+  // Earlier invalidated frames must not be used by the experimental fit.
+  for(let n=0;n<12;n++){t+=120;const p=targetPoint(0,1000,800);c.step(t,p,1000,800,()=>{},undefined,{frameId:++id,state:'collecting',estimate:null});}
+  t+=120;c.step(t,null,1000,800,()=>{});
+  const afterDropout=id;
+  for(let i=0;i<TARGETS.length;i++){
+   const target=targetPoint(i,1000,800),p=i===TRAIN.length&&baselineFails?{x:target.x+180,y:target.y}:target;
+   const good={x:target.x/1000,y:target.y/800};
+   const research=baselineFails?{left:good,right:good,fused:good}:null;
+   for(let n=0;n<40;n++){
+    t+=120;result=c.step(t,p,1000,800,()=>{},(_target,_samples,_index,ids)=>trained.push([...ids]),{frameId:++id,state:i<TRAIN.length?'collecting':'ready',estimate:i<TRAIN.length?null:research});
+    if(result!=='waiting')break;
+   }
+  }
+  expect(trained).toHaveLength(9);expect(trained[0].every(id=>id!==null&&id>afterDropout)).toBe(true);
+  expect(c.researchMetrics).toHaveLength(4);
+  expect(c.researchMetrics.every(m=>m.baseline.count===m.fused.count)).toBe(true);
+  expect(c.researchMetrics.every(m=>m.fused.pass)).toBe(baselineFails);
+  expect(result).toBe(baselineFails?'failed':'passed');
+ }
+});
