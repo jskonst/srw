@@ -1,7 +1,8 @@
-name: Prototype CI
+name: Prototype CI and Pages
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -20,10 +21,41 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - run: test -s dist/vendor/webgazer/webgazer.js && test -s dist/vendor/webgazer/mediapipe/face_mesh/face_mesh_solution_wasm_bin.wasm
+      - run: test -s dist/vendor/webgazer/webgazer.js && test -s dist/vendor/webgazer/mediapipe/face_mesh/face_mesh_solution_wasm_bin.wasm && test -s dist/licenses/GPL-3.0.txt
+      - name: Bundle and verify exact source archives (also on PRs)
+        run: |
+          git -C .. archive --format=tar.gz --prefix=srw/ --output="$PWD/dist/licenses/srw-source.tar.gz" "$GITHUB_SHA" client README.md LICENSE .github Dockerfile docker-compose.yml .dockerignore
+          npm pack https://registry.npmjs.org/webgazer/-/webgazer-3.5.3.tgz --offline --ignore-scripts --pack-destination dist/vendor/webgazer
+          node scripts/verify-pages-sources.mjs
+          tar -xOf dist/licenses/srw-source.tar.gz srw/LICENSE | cmp - ../LICENSE
+          cmp ../LICENSE dist/licenses/GPL-3.0.txt
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
       - run: python tests/browser_smoke.py
+      - name: Upload tested Pages artifact
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: client/dist
+  deploy:
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: client
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: srw-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Deploy tested artifact
+        id: deployment
+        uses: actions/deploy-pages@v4

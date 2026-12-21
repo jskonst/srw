@@ -3,3 +3,5 @@ dist/
 public/vendor/
 .env.local
 *.log
+
+public/licenses/build-source.json
